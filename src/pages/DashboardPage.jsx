@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Alert from '../components/Alert'
 import EventCard from '../components/EventCard'
@@ -29,9 +29,21 @@ export default function DashboardPage() {
     load()
   }, [load])
 
-  const organized = events.filter((event) => event.organizer_id === user.id)
-  const invited = events.filter((event) => event.organizer_id !== user.id)
-  const pending = events.filter((event) => !event.drawn_at).length
+  // Un administrador puede ver todos los eventos por RLS; en su tablero solo
+  // mostramos aquellos en los que realmente participa.
+  const myEvents = useMemo(
+    () =>
+      events.filter(
+        (event) =>
+          event.organizer_id === user.id ||
+          event.participants?.some((participant) => participant.user_id === user.id)
+      ),
+    [events, user.id]
+  )
+
+  const organized = myEvents.filter((event) => event.organizer_id === user.id)
+  const invited = myEvents.filter((event) => event.organizer_id !== user.id)
+  const pending = myEvents.filter((event) => !event.drawn_at).length
 
   return (
     <>
@@ -44,9 +56,9 @@ export default function DashboardPage() {
           </Link>
         </div>
         <p className="page-subtitle">
-          {events.length === 0
+          {myEvents.length === 0
             ? 'Organiza tu primer intercambio y deja que el sorteo haga su magia.'
-            : `${events.length} ${events.length === 1 ? 'evento' : 'eventos'} en total · ${pending} ${
+            : `${myEvents.length} ${myEvents.length === 1 ? 'evento' : 'eventos'} en total · ${pending} ${
                 pending === 1 ? 'sorteo pendiente' : 'sorteos pendientes'
               }.`}
         </p>
@@ -62,7 +74,7 @@ export default function DashboardPage() {
         <div className="page-loader">
           <Loader label="Cargando tus eventos…" />
         </div>
-      ) : events.length === 0 ? (
+      ) : myEvents.length === 0 ? (
         <div className="card empty-state">
           <div className="empty-art" aria-hidden="true">
             🎁

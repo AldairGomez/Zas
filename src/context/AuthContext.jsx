@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { supabase } from '../lib/supabase'
+import { fetchIsAdmin } from '../lib/api'
 
 const AuthContext = createContext(null)
 
@@ -16,6 +17,8 @@ export function AuthProvider({ children }) {
   const [initializing, setInitializing] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileError, setProfileError] = useState('')
+  // null = todavía no sabemos si es admin (consulta en curso).
+  const [isAdmin, setIsAdmin] = useState(null)
 
   // 1. Recuperar la sesión persistida y escuchar cambios de auth.
   useEffect(() => {
@@ -86,10 +89,37 @@ export function AuthProvider({ children }) {
     if (!userId) {
       setProfile(null)
       setProfileError('')
+      setIsAdmin(null)
       return
     }
     loadProfile(userId)
   }, [userId, loadProfile])
+
+  // 3. Comprobar si el usuario es administrador global. Si la función SQL aún
+  //    no existe (esquema sin actualizar), se degrada a "no admin" sin romper.
+  useEffect(() => {
+    if (!userId) {
+      setIsAdmin(false)
+      return
+    }
+
+    let active = true
+    setIsAdmin(null)
+
+    fetchIsAdmin()
+      .then((value) => {
+        if (active) setIsAdmin(value)
+      })
+      .catch((error) => {
+        if (!active) return
+        console.warn('No se pudo comprobar el rol de administrador:', error?.message)
+        setIsAdmin(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [userId])
 
   const signIn = useCallback(async (email, password) => {
     return supabase.auth.signInWithPassword({ email, password })
@@ -110,7 +140,10 @@ export function AuthProvider({ children }) {
 
   const signOut = useCallback(async () => {
     const { error } = await supabase.auth.signOut()
-    if (!error) setProfile(null)
+    if (!error) {
+      setProfile(null)
+      setIsAdmin(false)
+    }
     return { error }
   }, [])
 
@@ -128,6 +161,7 @@ export function AuthProvider({ children }) {
       initializing,
       profileLoading,
       profileError,
+      isAdmin,
       signIn,
       signUp,
       signOut,
@@ -139,6 +173,7 @@ export function AuthProvider({ children }) {
       initializing,
       profileLoading,
       profileError,
+      isAdmin,
       signIn,
       signUp,
       signOut,

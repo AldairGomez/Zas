@@ -15,6 +15,10 @@ Cada usuario solo puede leer **su propia asignación** (`angel_id = auth.uid()`)
 el resto de participantes pueden consultar la lista completa desde el cliente: el sorteo se ejecuta
 en una función `SECURITY DEFINER` y la tabla `assignments` no permite escrituras desde la API.
 
+Opcionalmente existen **administradores globales** (`app_admins`): ven todos los eventos y pueden
+emparejar a mano los que aún no se han sorteado. En cuanto hay sorteo, ni siquiera un administrador
+puede cambiar el resultado.
+
 ---
 
 ## Estructura del proyecto
@@ -37,6 +41,8 @@ en una función `SECURITY DEFINER` y la tabla `assignments` no permite escritura
    ├─ styles.css
    ├─ components/
    │  ├─ AddParticipantForm.jsx   # búsqueda de usuarios y alta en el evento
+   │  ├─ AdminPairing.jsx         # emparejamiento manual (solo admin, antes del sorteo)
+   │  ├─ AdminRoute.jsx           # protege /admin
    │  ├─ Alert.jsx
    │  ├─ AppLayout.jsx            # cabecera, navegación y footer
    │  ├─ EventCard.jsx
@@ -51,6 +57,7 @@ en una función `SECURITY DEFINER` y la tabla `assignments` no permite escritura
    │  ├─ format.js                # fechas, moneda, iniciales
    │  └─ supabase.js              # cliente de Supabase
    └─ pages/
+      ├─ AdminPage.jsx           # panel de administración (todos los eventos)
       ├─ DashboardPage.jsx        # mis eventos (organizados y en los que participo)
       ├─ EventDetailPage.jsx      # participantes, sorteo y asignación
       ├─ LoginPage.jsx
@@ -83,7 +90,10 @@ El script crea:
 | `events` | Evento, organizador, fecha, monto y moneda. |
 | `event_participants` | Relación N:M usuario ↔ evento. |
 | `assignments` | Resultado del sorteo (`angel_id` → `giftee_id`). |
+| `app_admins` | Administradores globales (se gestionan desde el SQL Editor). |
 | `run_draw(event_id)` | Sorteo en ciclo cerrado; solo el organizador. |
+| `admin_set_pairs(event_id, pairs)` | Emparejamiento manual; solo admin y solo antes del sorteo. |
+| `is_admin()` | Indica si el usuario actual es administrador. |
 | `search_profiles(query)` | Busca por username o email y devuelve solo `username`. |
 | `username_available(username)` | Comprobación antes de registrarse. |
 | `ensure_profile()` | Repara cuentas sin perfil. |
@@ -99,6 +109,9 @@ El script crea:
   participante puede salir antes del sorteo.
 - `events.drawn_at` no se puede modificar con la API (grant por columnas): solo lo cambia la función
   del sorteo.
+- `app_admins` no tiene políticas RLS ni permisos para `anon`/`authenticated`: solo se puede leer a
+  través de `is_admin()` (`SECURITY DEFINER`). Los admins ven todos los eventos, pero **no** pueden
+  leer `assignments` ajenas y `admin_set_pairs()` rechaza cualquier cambio si `drawn_at` no es `null`.
 - Los emails viven en `auth.users` y nunca se devuelven; la búsqueda por email es una función
   `SECURITY DEFINER` que solo retorna el `username`.
 
@@ -255,6 +268,8 @@ funciona sin configurar redirecciones en el servidor.
 | 404 al recargar | Debe usarse `HashRouter` (ya configurado) o un `404.html` que reenvíe a `index.html`. |
 | `new row violates row-level security policy` | No has ejecutado `supabase/schema.sql`, el usuario no tiene perfil o intentas añadir participantes después del sorteo. |
 | `Could not find the function public.run_draw` | Falta ejecutar el SQL completo o no se concedieron permisos de `EXECUTE`. |
+| `Could not find the function public.is_admin` / `admin_set_pairs` | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
+| No aparece el enlace **Admin** | El usuario no está en `app_admins` (ver sección 9) o falta reejecutar el SQL. |
 | El enlace del correo lleva a `localhost` | Configura `Site URL` y `Redirect URLs` en Supabase con la URL de Pages. |
 | El registro no inicia sesión | Confirmación de email activada: abre el enlace del correo. Para pruebas, desactívala temporalmente. |
 | «Falta configurar Supabase» | No existen `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` en el entorno de build. |
@@ -275,6 +290,55 @@ funciona sin configurar redirecciones en el servidor.
 
 Esto garantiza que nadie se saque a sí mismo, que todos regalen y reciban exactamente una vez, y
 que el reparto no forme parejas sueltas sino un único círculo.
+
+---
+
+## 9. Administración
+
+El panel vive en `/#/admin` y el enlace **Admin** solo aparece en la cabecera si el usuario es
+administrador global.
+
+### Nombrar administrador
+
+1. Registra la cuenta normalmente en la app (o créala en **Authentication → Users**).
+2. En **SQL Editor** ejecuta, cambiando el email:
+
+```sql
+insert into public.app_admins (user_id)
+select id from auth.users where email = 'admin@ejemplo.com'
+on conflict (user_id) do nothing;
+```
+
+Para revocar el rol:
+
+```sql
+delete from public.app_admins
+ where user_id = (select id from auth.users where email = 'admin@ejemplo.com');
+```
+
+> `app_admins` no es accesible desde la API. Para consultar quién es admin, hazlo desde el
+> SQL Editor.
+
+### Qué puede hacer un administrador
+
+| Acción | Admin |
+| --- | :---: |
+| Ver cualquier evento y su lista de participantes | ✅ |
+| Añadir o quitar participantes | ❌ (lo hace el organizador) |
+| Emparejar a mano si el evento no se ha sorteado | ✅ |
+| Cambiar parejas después del sorteo | ❌ (bloqueado en la base de datos) |
+| Leer las asignaciones ajenas desde la API | ❌ |
+| Ejecutar el sorteo aleatorio | Solo si organiza ese evento |
+
+Al guardar un emparejamiento manual se valida que estén todos los participantes, sin repetir a
+nadie y sin que alguien se regale a sí mismo. Después se cierran las inscripciones y el sorteo
+(`drawn_at`), y cada participante sigue viendo únicamente su propia pareja.
+
+### Actualizar una base de datos ya existente
+
+Si ya habías ejecutado `schema.sql` antes de esta versión, **vuelve a ejecutarlo completo**. Es
+idempotente (`create ... if not exists`, `create or replace`, `drop policy if exists`): no borra
+eventos, participantes ni asignaciones.
 
 ---
 

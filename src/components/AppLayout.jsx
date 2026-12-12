@@ -5,7 +5,7 @@ import { initials } from '../lib/format'
 import Alert from './Alert'
 
 export default function AppLayout() {
-  const { user, profile, signOut } = useAuth()
+  const { user, profile, isAdmin, signOut } = useAuth()
   const navigate = useNavigate()
 
   async function handleSignOut() {
@@ -31,6 +31,11 @@ export default function AppLayout() {
           <nav className="topbar-nav" aria-label="Navegación principal">
             {user ? (
               <>
+                {isAdmin && (
+                  <NavLink to="/admin" className="btn btn-ghost btn-sm">
+                    Admin
+                  </NavLink>
+                )}
                 <span className="user-chip" title={user.email ?? ''}>
                   <span className="avatar" aria-hidden="true">
                     {initials(profile?.username || user.email)}

@@ -16,7 +16,12 @@ const EVENT_FIELDS = [
   'organizer:profiles!events_organizer_id_fkey(id,username)',
 ].join(',')
 
-export async function fetchMyEvents() {
+/**
+ * Consulta base del listado. Qué eventos llegan lo decide RLS:
+ * - un usuario normal ve los suyos (organiza o participa);
+ * - un administrador ve todos (política events_select_members).
+ */
+async function queryEventList() {
   const { data, error } = await supabase
     .from('events')
     .select(`${EVENT_FIELDS},participants:event_participants(user_id)`)
@@ -24,6 +29,15 @@ export async function fetchMyEvents() {
 
   if (error) throw error
   return data ?? []
+}
+
+export async function fetchMyEvents() {
+  return queryEventList()
+}
+
+/** Pensado para el panel de administración: la RLS le deja ver todos. */
+export async function fetchAllEvents() {
+  return queryEventList()
 }
 
 export async function fetchEvent(eventId) {
@@ -98,6 +112,27 @@ export async function removeParticipant(eventId, userId) {
 
 export async function runDraw(eventId) {
   const { data, error } = await supabase.rpc('run_draw', { p_event: eventId })
+  if (error) throw error
+  return Number(data) || 0
+}
+
+/** ¿El usuario actual es administrador global? (RPC is_admin) */
+export async function fetchIsAdmin() {
+  const { data, error } = await supabase.rpc('is_admin')
+  if (error) throw error
+  return Boolean(data)
+}
+
+/**
+ * Emparejamiento manual (solo admin y solo antes del sorteo).
+ * `pairs` es un array [{ angel_id, giftee_id }] con todos los participantes.
+ * La función SQL valida el reparto completo y cierra el sorteo.
+ */
+export async function adminSetPairs(eventId, pairs) {
+  const { data, error } = await supabase.rpc('admin_set_pairs', {
+    p_event: eventId,
+    p_pairs: pairs,
+  })
   if (error) throw error
   return Number(data) || 0
 }

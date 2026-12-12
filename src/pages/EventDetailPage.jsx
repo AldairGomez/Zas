@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import AddParticipantForm from '../components/AddParticipantForm'
+import AdminPairing from '../components/AdminPairing'
 import Alert from '../components/Alert'
 import Loader from '../components/Loader'
 import MyAssignment from '../components/MyAssignment'
@@ -17,7 +18,7 @@ import { formatAmount, formatDate, formatDateTime, initials } from '../lib/forma
 
 export default function EventDetailPage() {
   const { eventId } = useParams()
-  const { user } = useAuth()
+  const { user, isAdmin } = useAuth()
 
   const [event, setEvent] = useState(null)
   const [assignment, setAssignment] = useState(null)
@@ -84,6 +85,7 @@ export default function EventDetailPage() {
   const isParticipant = participants.some((participant) => participant.user_id === user.id)
   const isDrawn = Boolean(event?.drawn_at)
   const canManage = isOrganizer && !isDrawn
+  const isAdminViewer = Boolean(isAdmin) && !isOrganizer && !isParticipant
 
   async function handleAddParticipant(profile) {
     setActionError('')
@@ -124,6 +126,15 @@ export default function EventDetailPage() {
     }
   }
 
+  async function handleAdminSaved(total) {
+    setActionError('')
+    setNotice('')
+    await load()
+    setNotice(
+      `Emparejamiento guardado: ${total} participantes ya tienen su amigo invisible. El sorteo quedó cerrado.`
+    )
+  }
+
   if (loading && !event) {
     return (
       <div className="page-loader">
@@ -149,13 +160,17 @@ export default function EventDetailPage() {
 
   return (
     <>
-      <Link to="/" className="back-link">
-        ← Volver a mis eventos
+      <Link to={isAdminViewer ? '/admin' : '/'} className="back-link">
+        ← {isAdminViewer ? 'Volver al panel de administración' : 'Volver a mis eventos'}
       </Link>
 
       <header className="page-header">
         <p className="eyebrow">
-          {isOrganizer ? 'Organizas este evento' : 'Participas en este evento'}
+          {isOrganizer
+            ? 'Organizas este evento'
+            : isParticipant
+              ? 'Participas en este evento'
+              : 'Vista de administración'}
         </p>
         <div className="page-title-row">
           <h1>{event.name}</h1>
@@ -192,12 +207,14 @@ export default function EventDetailPage() {
         </Alert>
       )}
 
-      <MyAssignment
-        assignment={assignment}
-        drawn={isDrawn}
-        isParticipant={isParticipant}
-        event={event}
-      />
+      {isParticipant && (
+        <MyAssignment
+          assignment={assignment}
+          drawn={isDrawn}
+          isParticipant={isParticipant}
+          event={event}
+        />
+      )}
 
       <div className="detail-grid">
         <section className="card">
@@ -353,6 +370,10 @@ export default function EventDetailPage() {
           )}
         </section>
       </div>
+
+      {isAdmin && !isDrawn && (
+        <AdminPairing event={event} participants={participants} onSaved={handleAdminSaved} />
+      )}
     </>
   )
 }

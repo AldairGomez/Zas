@@ -1,7 +1,9 @@
 import { HashRouter, Route, Routes } from 'react-router-dom'
+import AdminRoute from './components/AdminRoute'
 import AppLayout from './components/AppLayout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
+import AdminPage from './pages/AdminPage'
 import DashboardPage from './pages/DashboardPage'
 import EventDetailPage from './pages/EventDetailPage'
 import LoginPage from './pages/LoginPage'
@@ -41,6 +43,16 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <EventDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="admin"
+              element={
+                <ProtectedRoute>
+                  <AdminRoute>
+                    <AdminPage />
+                  </AdminRoute>
                 </ProtectedRoute>
               }
             />

@@ -15,6 +15,9 @@
 --                           (angel_id = auth.uid()). El sorteo se ejecuta en una
 --                           función SECURITY DEFINER, así nadie puede insertar
 --                           ni leer asignaciones ajenas desde el cliente.
+--    · app_admins         → administradores globales. Ven cualquier evento y
+--                           pueden emparejar a mano SOLO antes del sorteo; una
+--                           vez sorteado, ni el admin puede cambiarlo.
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -96,6 +99,14 @@ create index if not exists assignments_angel_idx
   on public.assignments (angel_id);
 create index if not exists assignments_event_idx
   on public.assignments (event_id);
+
+-- Administradores globales de la plataforma, independientes de quién organiza
+-- cada evento. Se gestionan SOLO desde el SQL Editor (o con service_role):
+-- la tabla no tiene políticas RLS, así que la API no puede leerla ni tocarla.
+create table if not exists public.app_admins (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
 
 -- ---------------------------------------------------------------------------
 -- 2. Funciones auxiliares (SECURITY DEFINER)
@@ -319,6 +330,21 @@ begin
 end;
 $$;
 
+-- ¿El usuario autenticado es administrador global? Se usa en las políticas RLS
+-- y en las funciones de administración. La tabla app_admins no es legible desde
+-- la API: solo esta función (SECURITY DEFINER) puede consultarla.
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.app_admins where user_id = auth.uid()
+  );
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 5. Sorteo (SOLO organizador, SOLO desde esta función)
 --    Genera un ciclo cerrado aleatorio: nadie se saca a sí mismo y todos
@@ -381,12 +407,135 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- 5b. Emparejamiento manual (SOLO administrador, SOLO antes del sorteo)
+--     Recibe un array JSON [{ "angel_id": "...", "giftee_id": "..." }, ...]
+--     con TODOS los participantes del evento. Valida el reparto completo y
+--     cierra el sorteo (drawn_at). Si el evento ya fue sorteado, falla: ni el
+--     administrador puede cambiar el resultado.
+-- ---------------------------------------------------------------------------
+create or replace function public.admin_set_pairs(p_event uuid, p_pairs jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_drawn    timestamptz;
+  v_angels   uuid[];
+  v_giftees  uuid[];
+  v_pairs    integer;
+  v_expected integer;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión.' using errcode = '42501';
+  end if;
+
+  if not public.is_admin() then
+    raise exception 'Solo un administrador puede emparejar manualmente.'
+      using errcode = '42501';
+  end if;
+
+  select drawn_at into v_drawn from public.events where id = p_event;
+  if not found then
+    raise exception 'El evento no existe.' using errcode = 'P0001';
+  end if;
+
+  if v_drawn is not null then
+    raise exception 'El sorteo ya se realizó: no se pueden modificar las parejas.'
+      using errcode = 'P0001';
+  end if;
+
+  if p_pairs is null or jsonb_typeof(p_pairs) <> 'array' then
+    raise exception 'El emparejamiento no tiene un formato válido.'
+      using errcode = 'P0001';
+  end if;
+
+  begin
+    select array_agg((item ->> 'angel_id')::uuid),
+           array_agg((item ->> 'giftee_id')::uuid)
+      into v_angels, v_giftees
+      from jsonb_array_elements(p_pairs) as item;
+  exception
+    when others then
+      raise exception 'El emparejamiento contiene identificadores no válidos.'
+        using errcode = 'P0001';
+  end;
+
+  v_pairs := coalesce(array_length(v_angels, 1), 0);
+
+  if v_pairs = 0 then
+    raise exception 'No hay parejas para guardar.' using errcode = 'P0001';
+  end if;
+
+  if exists (select 1 from unnest(v_angels) as x where x is null)
+     or exists (select 1 from unnest(v_giftees) as x where x is null) then
+    raise exception 'Todos los emparejamientos deben tener ángel y regalado.'
+      using errcode = 'P0001';
+  end if;
+
+  if exists (
+    select 1
+      from unnest(v_angels, v_giftees) as t(angel, giftee)
+     where t.angel = t.giftee
+  ) then
+    raise exception 'Nadie puede regalarse a sí mismo.' using errcode = 'P0001';
+  end if;
+
+  if (select count(distinct x) from unnest(v_angels) as x) <> v_pairs
+     or (select count(distinct x) from unnest(v_giftees) as x) <> v_pairs then
+    raise exception 'Cada participante debe aparecer una sola vez como ángel y como regalado.'
+      using errcode = 'P0001';
+  end if;
+
+  select count(*) into v_expected
+    from public.event_participants
+   where event_id = p_event;
+
+  if v_pairs <> v_expected then
+    raise exception 'Debes emparejar a los % participantes del evento.', v_expected
+      using errcode = 'P0001';
+  end if;
+
+  if exists (
+    select 1
+      from unnest(v_angels, v_giftees) as t(angel, giftee)
+     where not exists (
+             select 1 from public.event_participants
+              where event_id = p_event and user_id = t.angel
+           )
+        or not exists (
+             select 1 from public.event_participants
+              where event_id = p_event and user_id = t.giftee
+           )
+  ) then
+    raise exception 'Hay personas que no participan en este evento.'
+      using errcode = 'P0001';
+  end if;
+
+  -- No debería haber asignaciones previas (drawn_at es null), pero limpiamos
+  -- por si se crearon manualmente desde el panel de Supabase.
+  delete from public.assignments where event_id = p_event;
+
+  insert into public.assignments (event_id, angel_id, giftee_id)
+  select p_event, t.angel, t.giftee
+    from unnest(v_angels, v_giftees) as t(angel, giftee);
+
+  update public.events
+     set drawn_at = now()
+   where id = p_event;
+
+  return v_pairs;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- 6. Row Level Security
 -- ---------------------------------------------------------------------------
 alter table public.profiles           enable row level security;
 alter table public.events             enable row level security;
 alter table public.event_participants enable row level security;
 alter table public.assignments        enable row level security;
+alter table public.app_admins         enable row level security;
 
 -- --------------------------------- profiles --------------------------------
 drop policy if exists profiles_select_authenticated on public.profiles;
@@ -417,7 +566,7 @@ create policy events_select_members
   on public.events
   for select
   to authenticated
-  using (public.can_view_event(id));
+  using (public.can_view_event(id) or public.is_admin());
 
 drop policy if exists events_insert_own on public.events;
 create policy events_insert_own
@@ -447,7 +596,7 @@ create policy participants_select_members
   on public.event_participants
   for select
   to authenticated
-  using (public.can_view_event(event_id));
+  using (public.can_view_event(event_id) or public.is_admin());
 
 drop policy if exists participants_insert_organizer on public.event_participants;
 create policy participants_insert_organizer
@@ -489,6 +638,7 @@ revoke all on public.profiles           from anon, authenticated;
 revoke all on public.events             from anon, authenticated;
 revoke all on public.event_participants from anon, authenticated;
 revoke all on public.assignments        from anon, authenticated;
+revoke all on public.app_admins         from anon, authenticated;
 
 grant select, insert on public.profiles to authenticated;
 grant update (username) on public.profiles to authenticated;
@@ -510,6 +660,8 @@ revoke execute on function public.is_event_drawn(uuid)       from public, anon;
 revoke execute on function public.search_profiles(text)      from public, anon;
 revoke execute on function public.ensure_profile()           from public, anon;
 revoke execute on function public.run_draw(uuid)             from public, anon;
+revoke execute on function public.is_admin()                 from public, anon;
+revoke execute on function public.admin_set_pairs(uuid, jsonb) from public, anon;
 
 grant execute on function public.is_event_participant(uuid) to authenticated;
 grant execute on function public.is_event_organizer(uuid)   to authenticated;
@@ -518,6 +670,8 @@ grant execute on function public.is_event_drawn(uuid)       to authenticated;
 grant execute on function public.search_profiles(text)      to authenticated;
 grant execute on function public.ensure_profile()           to authenticated;
 grant execute on function public.run_draw(uuid)             to authenticated;
+grant execute on function public.is_admin()                 to authenticated;
+grant execute on function public.admin_set_pairs(uuid, jsonb) to authenticated;
 
 -- Necesaria antes de iniciar sesión (pantalla de registro).
 revoke execute on function public.username_available(text) from public;
@@ -525,9 +679,22 @@ grant execute on function public.username_available(text) to anon, authenticated
 
 -- ---------------------------------------------------------------------------
 -- 8. Comprobación rápida (opcional)
---    Debe devolver las 4 tablas con rowsecurity = true.
+--    Debe devolver las 5 tablas con rowsecurity = true.
 -- ---------------------------------------------------------------------------
 -- select tablename, rowsecurity
 -- from pg_tables
 -- where schemaname = 'public'
---   and tablename in ('profiles', 'events', 'event_participants', 'assignments');
+--   and tablename in ('profiles', 'events', 'event_participants', 'assignments', 'app_admins');
+
+-- ---------------------------------------------------------------------------
+-- 9. Nombrar administradores (opcional)
+--    1) El usuario debe estar registrado en la app (o creado en Authentication).
+--    2) Ejecuta esto con SU email:
+-- ---------------------------------------------------------------------------
+-- insert into public.app_admins (user_id)
+-- select id from auth.users where email = 'admin@ejemplo.com'
+-- on conflict (user_id) do nothing;
+--
+-- Para quitar el rol:
+-- delete from public.app_admins
+--  where user_id = (select id from auth.users where email = 'admin@ejemplo.com');
