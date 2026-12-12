@@ -34,7 +34,10 @@ puede cambiar el resultado.
 ├─ public/
 │  └─ favicon.svg
 ├─ supabase/
-│  └─ schema.sql                  # tablas + funciones + RLS + permisos
+│  ├─ schema.sql                  # tablas + funciones + RLS + permisos
+│  └─ email-templates/            # HTML con la marca para los correos de Supabase
+│     ├─ confirm-signup.html
+│     └─ reset-password.html
 └─ src/
    ├─ main.jsx
    ├─ App.jsx                     # HashRouter y rutas
@@ -50,16 +53,18 @@ puede cambiar el resultado.
    │  ├─ MyAssignment.jsx         # "tu amigo invisible" (solo tu fila)
    │  └─ ProtectedRoute.jsx
    ├─ context/
-   │  └─ AuthContext.jsx          # sesión + perfil + sign in/up/out
+   │  └─ AuthContext.jsx          # sesión, perfil, recuperación y cambio de contraseña
    ├─ lib/
    │  ├─ api.js                   # consultas a Supabase y RPCs
    │  ├─ errors.js                # errores de Supabase en español
    │  ├─ format.js                # fechas, moneda, iniciales
-   │  └─ supabase.js              # cliente de Supabase
+   │  └─ supabase.js              # cliente de Supabase y persistencia de sesión
    └─ pages/
-      ├─ AdminPage.jsx           # panel de administración (todos los eventos)
+      ├─ AccountPage.jsx          # perfil y cambio de contraseña (/cuenta)
+      ├─ AdminPage.jsx            # panel de administración (todos los eventos)
       ├─ DashboardPage.jsx        # mis eventos (organizados y en los que participo)
       ├─ EventDetailPage.jsx      # participantes, sorteo y asignación
+      ├─ ForgotPasswordPage.jsx   # solicitar enlace de recuperación (/recuperar)
       ├─ LoginPage.jsx
       ├─ NewEventPage.jsx
       ├─ NotFoundPage.jsx
@@ -133,6 +138,45 @@ En el panel de Supabase:
 
 > El registro guarda el `username` en los metadatos del usuario y un trigger crea la fila de
 > `profiles` automáticamente. Si el username ya existe, el trigger añade un sufijo único.
+
+### Personalizar los correos
+
+Supabase envía correos genéricos si no cambias las plantillas. En `supabase/email-templates/` hay
+dos plantillas con la marca de Zas! listas para pegar:
+
+| Archivo | Cuándo se envía | Plantilla en el panel |
+| --- | --- | --- |
+| `confirm-signup.html` | Al registrarse, para confirmar la cuenta | **Confirm signup** |
+| `reset-password.html` | Al pedir «¿Olvidaste tu contraseña?» | **Reset password** |
+
+Para aplicarlas:
+
+1. Abre **Authentication → Emails** (o **Email Templates**) en el panel de Supabase.
+2. Elige la plantilla, borra el contenido y pega el HTML del archivo correspondiente.
+3. Mantén el asunto que prefieras (por ejemplo `Confirma tu cuenta en Zas!` y
+   `Recupera tu contraseña de Zas!`).
+4. Pulsa **Save**.
+
+> No borres las variables `{{ .ConfirmationURL }}` ni `{{ .Token }}`: son las que insertan el
+> enlace y el código reales. Los archivos solo cambian el diseño, no el flujo.
+
+Para que los correos salgan desde tu propio dominio (y no desde `noreply@mail.app.supabase.io`),
+configura **Authentication → SMTP Settings** con un proveedor como Resend, Brevo o Amazon SES.
+Sin SMTP propio, el correo integrado de Supabase tiene un límite de envíos por hora.
+
+### Sesión, contraseña y recuperación
+
+- **Mantener la sesión iniciada**: la casilla del login decide dónde se guarda la sesión.
+  - Marcada (por defecto): `localStorage`, así no hay que volver a entrar al cerrar el navegador.
+  - Desmarcada: `sessionStorage`, la sesión se borra al cerrar la pestaña.
+  - Los verificadores PKCE se guardan siempre en `localStorage` para que los enlaces de los
+    correos funcionen aunque se abran en otra pestaña.
+- **Cambiar contraseña**: en `/#/cuenta` (enlace **Cuenta** en la cabecera). Pide la contraseña
+  actual antes de guardar la nueva.
+- **Recuperar contraseña**: en `/#/recuperar` (enlace «¿Olvidaste tu contraseña?» del login).
+  Envía un correo con un enlace que abre la app en modo recuperación; allí solo hay que escribir la
+  contraseña nueva. El enlace caduca en 1 hora.
+
 
 ---
 

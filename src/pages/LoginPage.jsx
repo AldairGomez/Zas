@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import Alert from '../components/Alert'
 import { useAuth } from '../context/AuthContext'
 import { translateError } from '../lib/errors'
+import { isSessionRemembered, setSessionRemembered } from '../lib/supabase'
 
 export default function LoginPage() {
   const { user, signIn } = useAuth()
@@ -11,6 +12,7 @@ export default function LoginPage() {
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(() => isSessionRemembered())
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -26,6 +28,8 @@ export default function LoginPage() {
     }
 
     setSubmitting(true)
+    // Debe fijarse antes del signIn: decide dónde guarda supabase-js la sesión.
+    setSessionRemembered(remember)
     const { error: authError } = await signIn(email.trim(), password)
     setSubmitting(false)
 
@@ -79,6 +83,20 @@ export default function LoginPage() {
               required
             />
           </label>
+
+          <div className="field-row field-row-between">
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(event) => setRemember(event.target.checked)}
+              />
+              <span>Mantener la sesión iniciada</span>
+            </label>
+            <Link to="/recuperar" className="field-link">
+              ¿Olvidaste tu contraseña?
+            </Link>
+          </div>
 
           <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
             {submitting ? 'Entrando…' : 'Entrar'}

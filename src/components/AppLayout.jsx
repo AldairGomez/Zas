@@ -1,12 +1,13 @@
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { initials } from '../lib/format'
 import Alert from './Alert'
 
 export default function AppLayout() {
-  const { user, profile, isAdmin, signOut } = useAuth()
+  const { user, profile, isAdmin, recovery, signOut } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
 
   async function handleSignOut() {
     await signOut()
@@ -31,6 +32,9 @@ export default function AppLayout() {
           <nav className="topbar-nav" aria-label="Navegación principal">
             {user ? (
               <>
+                <NavLink to="/cuenta" className="btn btn-ghost btn-sm">
+                  Cuenta
+                </NavLink>
                 {isAdmin && (
                   <NavLink to="/admin" className="btn btn-ghost btn-sm">
                     Admin
@@ -66,6 +70,12 @@ export default function AppLayout() {
             Falta configurar Supabase. Copia <code>.env.example</code> a <code>.env</code>, rellena{' '}
             <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> y reinicia el
             servidor.
+          </Alert>
+        )}
+        {recovery && location.pathname !== '/cuenta' && (
+          <Alert variant="info">
+            Has entrado con un enlace de recuperación.{' '}
+            <Link to="/cuenta">Cambia tu contraseña</Link> para terminar.
           </Alert>
         )}
         <Outlet />

@@ -11,6 +11,34 @@ import { fetchIsAdmin } from '../lib/api'
 
 const AuthContext = createContext(null)
 
+const RECOVERY_KEY = 'zas:recovery'
+
+function markRecovery() {
+  try {
+    sessionStorage.setItem(RECOVERY_KEY, '1')
+  } catch {
+    // Sin sessionStorage no pasa nada: el aviso se pierde al recargar.
+  }
+}
+
+/** Quita de la URL los parámetros de un enlace de Supabase (?code=…). */
+function stripAuthParams() {
+  try {
+    const params = ['code', 'type', 'error', 'error_code', 'error_description']
+    const current = new URL(window.location.href)
+    if (!params.some((name) => current.searchParams.has(name))) return
+
+    params.forEach((name) => current.searchParams.delete(name))
+    window.history.replaceState(
+      {},
+      document.title,
+      `${current.pathname}${current.search}${current.hash}`
+    )
+  } catch {
+    // Si falla, la app sigue funcionando; solo queda la URL con parámetros.
+  }
+}
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)
@@ -19,6 +47,14 @@ export function AuthProvider({ children }) {
   const [profileError, setProfileError] = useState('')
   // null = todavía no sabemos si es admin (consulta en curso).
   const [isAdmin, setIsAdmin] = useState(null)
+  // true cuando el usuario llega desde un enlace de recuperación de contraseña.
+  const [recovery, setRecovery] = useState(() => {
+    try {
+      return sessionStorage.getItem(RECOVERY_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
 
   // 1. Recuperar la sesión persistida y escuchar cambios de auth.
   useEffect(() => {
@@ -27,7 +63,9 @@ export function AuthProvider({ children }) {
     supabase.auth
       .getSession()
       .then(({ data }) => {
-        if (active) setSession(data?.session ?? null)
+        if (!active) return
+        setSession(data?.session ?? null)
+        if (data?.session) stripAuthParams()
       })
       .catch((error) => {
         console.error('No se pudo recuperar la sesión:', error)
@@ -36,9 +74,27 @@ export function AuthProvider({ children }) {
         if (active) setInitializing(false)
       })
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession)
       setInitializing(false)
+
+      if (event === 'PASSWORD_RECOVERY') {
+        markRecovery()
+        setRecovery(true)
+      }
+
+      if (event === 'SIGNED_IN') {
+        try {
+          sessionStorage.removeItem(RECOVERY_KEY)
+        } catch {
+          // Ignorado.
+        }
+        setRecovery(false)
+      }
+
+      if (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY' || event === 'USER_UPDATED') {
+        stripAuthParams()
+      }
     })
 
     return () => {
@@ -143,8 +199,55 @@ export function AuthProvider({ children }) {
     if (!error) {
       setProfile(null)
       setIsAdmin(false)
+      setRecovery(false)
+      try {
+        sessionStorage.removeItem(RECOVERY_KEY)
+      } catch {
+        // Ignorado.
+      }
     }
     return { error }
+  }, [])
+
+  /** Envía el correo de recuperación (enlace mágico para poner otra clave). */
+  const sendPasswordReset = useCallback(async (email) => {
+    return supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).href,
+    })
+  }, [])
+
+  /**
+   * Cambia la contraseña. En uso normal vuelve a comprobar la contraseña
+   * actual antes de cambiarla; en modo recuperación no hace falta (el enlace
+   * del correo ya demostró la identidad).
+   */
+  const changePassword = useCallback(
+    async ({ currentPassword, newPassword, skipCurrentPassword = false }) => {
+      const email = session?.user?.email
+      if (!email) {
+        return { error: new Error('Tu sesión ha caducado. Vuelve a iniciar sesión.') }
+      }
+
+      if (!skipCurrentPassword) {
+        const { error: reauthError } = await supabase.auth.signInWithPassword({
+          email,
+          password: currentPassword,
+        })
+        if (reauthError) return { error: reauthError }
+      }
+
+      return supabase.auth.updateUser({ password: newPassword })
+    },
+    [session]
+  )
+
+  const finishRecovery = useCallback(() => {
+    try {
+      sessionStorage.removeItem(RECOVERY_KEY)
+    } catch {
+      // Ignorado.
+    }
+    setRecovery(false)
   }, [])
 
   const refreshProfile = useCallback(async () => {
@@ -162,9 +265,13 @@ export function AuthProvider({ children }) {
       profileLoading,
       profileError,
       isAdmin,
+      recovery,
       signIn,
       signUp,
       signOut,
+      sendPasswordReset,
+      changePassword,
+      finishRecovery,
       refreshProfile,
     }),
     [
@@ -174,9 +281,13 @@ export function AuthProvider({ children }) {
       profileLoading,
       profileError,
       isAdmin,
+      recovery,
       signIn,
       signUp,
       signOut,
+      sendPasswordReset,
+      changePassword,
+      finishRecovery,
       refreshProfile,
     ]
   )

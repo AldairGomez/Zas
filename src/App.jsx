@@ -3,9 +3,11 @@ import AdminRoute from './components/AdminRoute'
 import AppLayout from './components/AppLayout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
+import AccountPage from './pages/AccountPage'
 import AdminPage from './pages/AdminPage'
 import DashboardPage from './pages/DashboardPage'
 import EventDetailPage from './pages/EventDetailPage'
+import ForgotPasswordPage from './pages/ForgotPasswordPage'
 import LoginPage from './pages/LoginPage'
 import NewEventPage from './pages/NewEventPage'
 import NotFoundPage from './pages/NotFoundPage'
@@ -56,7 +58,16 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
+            <Route
+              path="cuenta"
+              element={
+                <ProtectedRoute>
+                  <AccountPage />
+                </ProtectedRoute>
+              }
+            />
             <Route path="login" element={<LoginPage />} />
+            <Route path="recuperar" element={<ForgotPasswordPage />} />
             <Route path="register" element={<RegisterPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
