@@ -1,0 +1,55 @@
+import { HashRouter, Route, Routes } from 'react-router-dom'
+import AppLayout from './components/AppLayout'
+import ProtectedRoute from './components/ProtectedRoute'
+import { AuthProvider } from './context/AuthContext'
+import DashboardPage from './pages/DashboardPage'
+import EventDetailPage from './pages/EventDetailPage'
+import LoginPage from './pages/LoginPage'
+import NewEventPage from './pages/NewEventPage'
+import NotFoundPage from './pages/NotFoundPage'
+import RegisterPage from './pages/RegisterPage'
+
+/**
+ * HashRouter (rutas tipo /#/events/123) evita los 404 de GitHub Pages al
+ * recargar o compartir enlaces: el servidor siempre entrega index.html y el
+ * enrutado ocurre en el navegador.
+ */
+export default function App() {
+  return (
+    <AuthProvider>
+      <HashRouter>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route
+              index
+              element={
+                <ProtectedRoute>
+                  <DashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="events/new"
+              element={
+                <ProtectedRoute>
+                  <NewEventPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="events/:eventId"
+              element={
+                <ProtectedRoute>
+                  <EventDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="login" element={<LoginPage />} />
+            <Route path="register" element={<RegisterPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
+      </HashRouter>
+    </AuthProvider>
+  )
+}
