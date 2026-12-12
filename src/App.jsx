@@ -6,11 +6,13 @@ import { AuthProvider } from './context/AuthContext'
 import AccountPage from './pages/AccountPage'
 import AdminPage from './pages/AdminPage'
 import DashboardPage from './pages/DashboardPage'
+import EditEventPage from './pages/EditEventPage'
 import EventDetailPage from './pages/EventDetailPage'
 import ForgotPasswordPage from './pages/ForgotPasswordPage'
 import LoginPage from './pages/LoginPage'
 import NewEventPage from './pages/NewEventPage'
 import NotFoundPage from './pages/NotFoundPage'
+import NotificationsPage from './pages/NotificationsPage'
 import RegisterPage from './pages/RegisterPage'
 
 /**
@@ -45,6 +47,22 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <EventDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="events/:eventId/edit"
+              element={
+                <ProtectedRoute>
+                  <EditEventPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="notificaciones"
+              element={
+                <ProtectedRoute>
+                  <NotificationsPage />
                 </ProtectedRoute>
               }
             />

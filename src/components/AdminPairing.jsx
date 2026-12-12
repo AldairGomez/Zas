@@ -6,23 +6,41 @@ import { initials } from '../lib/format'
 
 /**
  * Emparejamiento manual para administradores.
- * Solo se muestra si el evento aún no se ha sorteado; la función SQL
- * admin_set_pairs vuelve a comprobarlo en el servidor.
+ * Permite consultar y ajustar las parejas antes o después del sorteo; la
+ * función SQL admin_set_pairs valida el reparto y conserva la fecha original.
  */
-export default function AdminPairing({ event, participants, onSaved }) {
+export default function AdminPairing({
+  event,
+  participants,
+  assignments = [],
+  onSaved,
+}) {
   const [pairs, setPairs] = useState({})
   const [error, setError] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const participantIds = participants.map((participant) => participant.user_id).join(',')
+  const isDrawn = Boolean(event?.drawn_at)
 
   useEffect(() => {
-    setPairs({})
+    const participantSet = new Set(participants.map((participant) => participant.user_id))
+    const initial = {}
+
+    for (const assignment of assignments ?? []) {
+      if (
+        participantSet.has(assignment.angel_id) &&
+        participantSet.has(assignment.giftee_id)
+      ) {
+        initial[assignment.angel_id] = assignment.giftee_id
+      }
+    }
+
+    setPairs(initial)
     setError('')
     setConfirming(false)
     setSaving(false)
-  }, [event?.id, event?.drawn_at, participantIds])
+  }, [event?.id, event?.drawn_at, participantIds, assignments])
 
   const chosenGiftees = useMemo(
     () => new Set(Object.values(pairs).filter(Boolean)),
@@ -86,8 +104,9 @@ export default function AdminPairing({ event, participants, onSaved }) {
       </div>
 
       <p className="hint">
-        Elige quién regala a quién. Al guardar se cierra el sorteo y las parejas ya no se podrán
-        modificar. El resto de participantes seguirá viendo únicamente su propia asignación.
+        {isDrawn
+          ? 'Este evento ya está sorteado. Puedes consultar y corregir las parejas; los participantes verán los cambios y se conservará la fecha original del sorteo.'
+          : 'Elige quién regala a quién. Al guardar se cierra el sorteo; después solo administración podrá ajustar las parejas. El resto de participantes seguirá viendo únicamente su propia asignación.'}
       </p>
 
       {participants.length < 2 ? (
@@ -99,6 +118,7 @@ export default function AdminPairing({ event, participants, onSaved }) {
           <ul className="pairing-list">
             {participants.map((participant) => {
               const username = participant.profile?.username ?? 'Usuario'
+              const code = participant.profile?.code
               const selected = pairs[participant.user_id] ?? ''
               const usedByOthers = new Set(chosenGiftees)
               usedByOthers.delete(selected)
@@ -108,7 +128,10 @@ export default function AdminPairing({ event, participants, onSaved }) {
                   <span className="avatar" aria-hidden="true">
                     {initials(username)}
                   </span>
-                  <span className="pairing-name">{username}</span>
+                  <span className="pairing-name">
+                    {username}
+                    {code && <span className="pairing-code"> · {code}</span>}
+                  </span>
                   <span className="pairing-arrow" aria-hidden="true">
                     →
                   </span>
@@ -130,6 +153,7 @@ export default function AdminPairing({ event, participants, onSaved }) {
                             disabled={usedByOthers.has(option.user_id)}
                           >
                             {option.profile?.username ?? 'Usuario'}
+                            {option.profile?.code ? ` · ${option.profile.code}` : ''}
                           </option>
                         ))}
                     </select>
@@ -148,8 +172,9 @@ export default function AdminPairing({ event, participants, onSaved }) {
           {confirming ? (
             <div className="confirm-box">
               <p>
-                Se guardarán {participants.length} parejas y el sorteo quedará cerrado. Después
-                nadie podrá cambiarlas. ¿Continuar?
+                {isDrawn
+                  ? `Se reemplazarán las ${participants.length} parejas de un sorteo ya realizado y se conservará su fecha. Los participantes verán los cambios. ¿Continuar?`
+                  : `Se guardarán ${participants.length} parejas y el sorteo quedará cerrado. Después solo administración podrá ajustarlas. ¿Continuar?`}
               </p>
               <div className="confirm-actions">
                 <button
@@ -158,7 +183,11 @@ export default function AdminPairing({ event, participants, onSaved }) {
                   onClick={handleSave}
                   disabled={saving}
                 >
-                  {saving ? 'Guardando…' : 'Sí, cerrar sorteo'}
+                  {saving
+                    ? 'Guardando…'
+                    : isDrawn
+                      ? 'Sí, actualizar parejas'
+                      : 'Sí, cerrar sorteo'}
                 </button>
                 <button
                   type="button"
@@ -178,7 +207,7 @@ export default function AdminPairing({ event, participants, onSaved }) {
                 onClick={() => setConfirming(true)}
                 disabled={!ready}
               >
-                Guardar emparejamiento
+                {isDrawn ? 'Guardar cambios' : 'Guardar emparejamiento'}
               </button>
               <button type="button" className="btn btn-ghost" onClick={handleSuggest}>
                 Sugerir reparto

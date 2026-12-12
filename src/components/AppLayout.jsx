@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -5,9 +6,26 @@ import { initials } from '../lib/format'
 import Alert from './Alert'
 
 export default function AppLayout() {
-  const { user, profile, isAdmin, recovery, signOut } = useAuth()
+  const {
+    user,
+    profile,
+    profileError,
+    profileLoading,
+    isAdmin,
+    pendingInvitations,
+    recovery,
+    refreshProfile,
+    signOut,
+  } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+
+  // Un enlace de recuperación debe llevar directamente al formulario.
+  useEffect(() => {
+    if (recovery && user && location.pathname !== '/cuenta') {
+      navigate('/cuenta', { replace: true })
+    }
+  }, [recovery, user, location.pathname, navigate])
 
   async function handleSignOut() {
     await signOut()
@@ -32,6 +50,14 @@ export default function AppLayout() {
           <nav className="topbar-nav" aria-label="Navegación principal">
             {user ? (
               <>
+                <NavLink to="/notificaciones" className="btn btn-ghost btn-sm">
+                  Avisos
+                  {pendingInvitations > 0 && (
+                    <span className="nav-badge" aria-label={`${pendingInvitations} pendientes`}>
+                      {pendingInvitations}
+                    </span>
+                  )}
+                </NavLink>
                 <NavLink to="/cuenta" className="btn btn-ghost btn-sm">
                   Cuenta
                 </NavLink>
@@ -44,7 +70,10 @@ export default function AppLayout() {
                   <span className="avatar" aria-hidden="true">
                     {initials(profile?.username || user.email)}
                   </span>
-                  <span className="user-name">{profile?.username ?? 'Cargando…'}</span>
+                  <span className="user-name">
+                    {profile?.username ??
+                      (profileError ? 'Perfil no disponible' : 'Cargando…')}
+                  </span>
                 </span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={handleSignOut}>
                   Cerrar sesión
@@ -67,15 +96,22 @@ export default function AppLayout() {
       <main id="contenido" className="container main-content">
         {!isSupabaseConfigured && (
           <Alert variant="error">
-            Falta configurar Supabase. Copia <code>.env.example</code> a <code>.env</code>, rellena{' '}
+            Falta configurar Supabase. Crea un archivo <code>.env</code> en la raíz con{' '}
             <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> y reinicia el
             servidor.
           </Alert>
         )}
-        {recovery && location.pathname !== '/cuenta' && (
-          <Alert variant="info">
-            Has entrado con un enlace de recuperación.{' '}
-            <Link to="/cuenta">Cambia tu contraseña</Link> para terminar.
+        {user && profileError && (
+          <Alert variant="error">
+            No pudimos cargar tu perfil: {profileError}{' '}
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={refreshProfile}
+              disabled={profileLoading}
+            >
+              {profileLoading ? 'Reintentando…' : 'Reintentar'}
+            </button>
           </Alert>
         )}
         <Outlet />

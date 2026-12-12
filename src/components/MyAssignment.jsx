@@ -15,13 +15,18 @@ export default function MyAssignment({ assignment, drawn, isParticipant, event }
       {giftee ? (
         <>
           <p className="assignment-name">{giftee.username}</p>
+          {giftee.code && (
+            <p className="assignment-code">
+              Código público: <code>{giftee.code}</code>
+            </p>
+          )}
           <p className="assignment-note">
             Te toca regalar a <strong>{giftee.username}</strong> en «{event.name}». Presupuesto
             orientativo: {formatAmount(event.suggested_amount, event.currency)}.
           </p>
           <p className="secret-note">
-            Solo tú puedes ver esta información: ni el organizador ni el resto de participantes
-            pueden consultarla.
+            Solo tú puedes ver tu asignación; administración puede consultar las parejas para
+            gestionar el evento.
           </p>
         </>
       ) : drawn ? (

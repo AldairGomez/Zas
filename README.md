@@ -11,13 +11,20 @@ a su ángel.
 - **Backend:** Supabase (Auth + PostgreSQL + Row Level Security).
 - **Despliegue:** GitHub Actions → GitHub Pages, con `base` calculada automáticamente.
 
-Cada usuario solo puede leer **su propia asignación** (`angel_id = auth.uid()`). Ni el organizador ni
-el resto de participantes pueden consultar la lista completa desde el cliente: el sorteo se ejecuta
-en una función `SECURITY DEFINER` y la tabla `assignments` no permite escrituras desde la API.
+Cada usuario normal solo puede leer **su propia asignación** (`angel_id = auth.uid()`). Ni el
+organizador ni el resto de participantes pueden consultar la lista completa desde el cliente: el
+sorteo se ejecuta en una función `SECURITY DEFINER` y la tabla `assignments` no permite escrituras
+desde la API. Una vez sorteado, el organizador ya no puede repetir el sorteo ni editar el evento, y
+solo ve la persona que le tocó a él.
 
-Opcionalmente existen **administradores globales** (`app_admins`): ven todos los eventos y pueden
-emparejar a mano los que aún no se han sorteado. En cuanto hay sorteo, ni siquiera un administrador
-puede cambiar el resultado.
+Cada perfil tiene un **código público de 8 caracteres** para invitar sin ambigüedad. El nombre
+visible puede repetirse (no es un identificador) y admite nombres normales con espacios y acentos.
+El organizador busca por código y envía una invitación; el invitado la acepta o rechaza desde su
+bandeja de **Avisos**.
+
+Opcionalmente existen **administradores globales** (`app_admins`): ven todos los eventos, pueden
+consultar todas las parejas y ajustarlas manualmente **antes o después del sorteo**. Si el evento ya
+estaba sorteado, se conserva la fecha original del sorteo y los participantes ven los cambios.
 
 ---
 
@@ -25,8 +32,7 @@ puede cambiar el resultado.
 
 ```text
 .
-├─ .github/workflows/deploy.yml   # CI/CD a GitHub Pages
-├─ .env.example                   # plantilla de variables de entorno
+├─ .github/workflows/deploy.yml   # CI/CD a GitHub Pages + auditoría de dependencias
 ├─ .nvmrc                         # Node 22
 ├─ index.html
 ├─ package.json
@@ -43,31 +49,35 @@ puede cambiar el resultado.
    ├─ App.jsx                     # HashRouter y rutas
    ├─ styles.css
    ├─ components/
-   │  ├─ AddParticipantForm.jsx   # búsqueda de usuarios y alta en el evento
-   │  ├─ AdminPairing.jsx         # emparejamiento manual (solo admin, antes del sorteo)
+   │  ├─ AddParticipantForm.jsx   # búsqueda por código de usuario e invitación
+   │  ├─ AdminPairing.jsx         # emparejamiento manual (solo admin, antes o después del sorteo)
    │  ├─ AdminRoute.jsx           # protege /admin
    │  ├─ Alert.jsx
-   │  ├─ AppLayout.jsx            # cabecera, navegación y footer
+   │  ├─ AppLayout.jsx            # cabecera, navegación, avisos y footer
    │  ├─ EventCard.jsx
+   │  ├─ EventForm.jsx            # formulario compartido de crear/editar evento
    │  ├─ Loader.jsx
    │  ├─ MyAssignment.jsx         # "tu amigo invisible" (solo tu fila)
    │  └─ ProtectedRoute.jsx
    ├─ context/
-   │  └─ AuthContext.jsx          # sesión, perfil, recuperación y cambio de contraseña
+   │  └─ AuthContext.jsx          # sesión, perfil, avisos, recuperación y contraseña
    ├─ lib/
    │  ├─ api.js                   # consultas a Supabase y RPCs
+   │  ├─ currencies.js            # monedas disponibles en el formulario
    │  ├─ errors.js                # errores de Supabase en español
    │  ├─ format.js                # fechas, moneda, iniciales
    │  └─ supabase.js              # cliente de Supabase y persistencia de sesión
    └─ pages/
-      ├─ AccountPage.jsx          # perfil y cambio de contraseña (/cuenta)
+      ├─ AccountPage.jsx          # perfil con código de usuario y cambio de contraseña
       ├─ AdminPage.jsx            # panel de administración (todos los eventos)
       ├─ DashboardPage.jsx        # mis eventos (organizados y en los que participo)
-      ├─ EventDetailPage.jsx      # participantes, sorteo y asignación
+      ├─ EditEventPage.jsx        # editar datos mientras no haya sorteo
+      ├─ EventDetailPage.jsx      # participantes, invitaciones, sorteo y asignación
       ├─ ForgotPasswordPage.jsx   # solicitar enlace de recuperación (/recuperar)
       ├─ LoginPage.jsx
       ├─ NewEventPage.jsx
       ├─ NotFoundPage.jsx
+      ├─ NotificationsPage.jsx    # bandeja para aceptar/rechazar invitaciones
       └─ RegisterPage.jsx
 ```
 
@@ -91,34 +101,48 @@ El script crea:
 
 | Objeto | Para qué sirve |
 | --- | --- |
-| `profiles` | Perfil público (`id`, `username`). **No guarda el email.** |
+| `profiles` | Perfil público (`id`, `username`, `code`). El nombre puede repetirse; **no guarda el email.** |
 | `events` | Evento, organizador, fecha, monto y moneda. |
-| `event_participants` | Relación N:M usuario ↔ evento. |
+| `event_participants` | Relación N:M usuario ↔ evento (altas y bajas solo por RPC). |
+| `event_invitations` | Invitaciones pendientes, aceptadas o rechazadas. |
 | `assignments` | Resultado del sorteo (`angel_id` → `giftee_id`). |
 | `app_admins` | Administradores globales (se gestionan desde el SQL Editor). |
-| `run_draw(event_id)` | Sorteo en ciclo cerrado; solo el organizador. |
-| `admin_set_pairs(event_id, pairs)` | Emparejamiento manual; solo admin y solo antes del sorteo. |
+| `run_draw(event_id)` | Sorteo en ciclo cerrado; solo el organizador y solo una vez. |
+| `admin_set_pairs(event_id, pairs)` | Emparejamiento manual; solo admin, antes o después del sorteo. |
+| `invite_participant(event_id, user_id)` | Envía una invitación; solo el organizador antes del sorteo. |
+| `respond_invitation(invitation_id, accept)` | Acepta o rechaza una invitación propia. |
+| `leave_event(event_id)` | Saca al usuario de un evento antes del sorteo. |
+| `remove_participant(event_id, user_id)` | El organizador quita a alguien antes del sorteo. |
+| `my_invitations()` | Devuelve los avisos del usuario sin exponer eventos ajenos. |
 | `is_admin()` | Indica si el usuario actual es administrador. |
-| `search_profiles(query)` | Busca por username o email y devuelve solo `username`. |
-| `username_available(username)` | Comprobación antes de registrarse. |
+| `search_profiles(query)` | Busca por **código exacto** y devuelve `username` y `code`. |
 | `ensure_profile()` | Repara cuentas sin perfil. |
+| `generate_user_code()` | Genera códigos únicos y legibles para nuevos perfiles. |
 | Triggers | Crean el perfil al registrarse y añaden al organizador al evento. |
 
 ### Reglas de seguridad que aplica el SQL
 
-- `assignments`: `SELECT` únicamente cuando `angel_id = auth.uid()`.
-  Sin políticas de `INSERT`/`UPDATE`/`DELETE` y sin permisos de escritura: nadie puede crear ni leer
-  asignaciones ajenas desde el cliente.
-- `events`: visibles solo para el organizador y sus participantes.
-- `event_participants`: el organizador añade o quita gente **solo antes** del sorteo; cualquier
-  participante puede salir antes del sorteo.
+- `assignments`: `SELECT` cuando `angel_id = auth.uid()` o cuando quien consulta es administrador.
+  Sin políticas de `INSERT`/`UPDATE`/`DELETE` y sin permisos de escritura: los usuarios normales no
+  pueden crear ni leer asignaciones ajenas desde el cliente.
+- `events`: visibles solo para el organizador y sus participantes. El `INSERT` está limitado por
+  columnas, así que el cliente no puede fijar `drawn_at` al crear un evento.
+- `event_participants`: **no hay `INSERT` ni `DELETE` directo**. Solo se entra aceptando una
+  invitación (`respond_invitation`) o mediante el trigger que añade al organizador, y solo se sale
+  con `leave_event()` o `remove_participant()`. Esas funciones bloquean el evento y comprueban que
+  no se haya sorteado, así que una salida no puede cruzarse con el sorteo.
+- `event_invitations`: el invitado ve las suyas, el organizador las que envió y un admin puede
+  revisarlas. Insertar y responder se hace solo con las funciones RPC.
+- Editar los datos de un evento está permitido solo al organizador y mientras `drawn_at` sea `null`.
+  Eliminar el evento está reservado al organizador.
+- `run_draw()` rechaza un segundo sorteo; al sortear, las invitaciones pendientes quedan rechazadas.
 - `events.drawn_at` no se puede modificar con la API (grant por columnas): solo lo cambia la función
-  del sorteo.
+  del sorteo o el emparejamiento manual del admin.
 - `app_admins` no tiene políticas RLS ni permisos para `anon`/`authenticated`: solo se puede leer a
-  través de `is_admin()` (`SECURITY DEFINER`). Los admins ven todos los eventos, pero **no** pueden
-  leer `assignments` ajenas y `admin_set_pairs()` rechaza cualquier cambio si `drawn_at` no es `null`.
-- Los emails viven en `auth.users` y nunca se devuelven; la búsqueda por email es una función
-  `SECURITY DEFINER` que solo retorna el `username`.
+  través de `is_admin()` (`SECURITY DEFINER`). Los admins ven todos los eventos y todas las
+  asignaciones, y `admin_set_pairs()` les permite reemplazar las parejas antes o después del sorteo.
+- Los emails viven en `auth.users` y nunca se devuelven. La búsqueda de usuarios usa el código
+  público exacto, no el email. El nombre visible no es único.
 
 ---
 
@@ -136,8 +160,9 @@ En el panel de Supabase:
      registro usa el flujo **PKCE**, compatible con `HashRouter`.
 4. Si quieres correos propios, configura SMTP en **Authentication → SMTP Settings**.
 
-> El registro guarda el `username` en los metadatos del usuario y un trigger crea la fila de
-> `profiles` automáticamente. Si el username ya existe, el trigger añade un sufijo único.
+> El registro guarda el nombre visible en los metadatos del usuario y un trigger crea la fila de
+> `profiles` automáticamente. El nombre puede repetirse y admite espacios y acentos; el código
+> público de 8 caracteres es el que identifica a cada persona.
 
 ### Personalizar los correos
 
@@ -188,20 +213,15 @@ Necesitas **Node 20+** (recomendado 22).
 npm install
 ```
 
-Copia la plantilla de entorno y rellena tus credenciales:
-
-```bash
-# Linux / macOS
-cp .env.example .env
-
-# Windows PowerShell
-Copy-Item .env.example .env
-```
+Crea un archivo `.env` en la raíz del proyecto y rellena tus credenciales:
 
 ```env
 VITE_SUPABASE_URL=https://tu-proyecto.supabase.co
 VITE_SUPABASE_ANON_KEY=tu-anon-public-key
 ```
+
+El archivo `.env` está ignorado por git. No hay plantilla en el repositorio para evitar publicar
+credenciales de ejemplo.
 
 Arranca el servidor:
 
@@ -217,11 +237,18 @@ Abre `http://localhost:5173`. Verás un aviso si falta el `.env`.
 ### Probar el flujo completo
 
 1. Crea 3 cuentas (usa ventanas de incógnito o cierra sesión entre registros).
-2. Con la cuenta A crea un evento.
-3. En el detalle del evento, busca por **username o email** a B y C y agrégalos.
-4. Pulsa **Realizar sorteo**.
-5. Entra con B y C: cada uno verá únicamente el nombre de la persona a la que regala. A (organizador)
-   también participa y ve solo su propia asignación.
+2. Entra en **Cuenta** con B y C y apunta los **códigos de usuario** de cada uno.
+3. Con la cuenta A crea un evento.
+4. En el detalle del evento, busca por **código** a B y C y envíales una invitación.
+5. Entra con B y C, abre **Avisos** y **acepta** las invitaciones.
+6. Vuelve a A, comprueba que B y C aparecen como participantes y pulsa **Realizar sorteo**.
+7. Entra con B y C: cada uno verá únicamente el nombre de la persona a la que regala. A (organizador)
+   también participa y ve solo su propia asignación. El organizador ya no puede repetir el sorteo ni
+   editar el evento; un administrador sí puede ajustar las parejas.
+
+También puedes probar a **rechazar** una invitación y a **salir** de un evento antes del sorteo. El
+organizador puede editar los datos del evento antes del sorteo o eliminarlo con el botón
+**Eliminar evento**.
 
 ---
 
@@ -301,6 +328,7 @@ funciona sin configurar redirecciones en el servidor.
 | `npm run dev` | Servidor de desarrollo en `http://localhost:5173`. |
 | `npm run build` | Genera `dist/` con la base de GitHub Pages. |
 | `npm run preview` | Sirve `dist/` en `http://localhost:4173/Zas/`. |
+| `npm run audit` | Audita dependencias y falla si hay vulnerabilidades altas. |
 
 ---
 
@@ -310,14 +338,17 @@ funciona sin configurar redirecciones en el servidor.
 | --- | --- |
 | Pantalla en blanco en Pages | `base` incorrecta. Comprueba que `dist/index.html` referencia `/<repo>/assets/...`. El workflow lo calcula solo; si desplegaste a mano, exporta `VITE_BASE_PATH`. |
 | 404 al recargar | Debe usarse `HashRouter` (ya configurado) o un `404.html` que reenvíe a `index.html`. |
-| `new row violates row-level security policy` | No has ejecutado `supabase/schema.sql`, el usuario no tiene perfil o intentas añadir participantes después del sorteo. |
+| `new row violates row-level security policy` | No has ejecutado `supabase/schema.sql`, el usuario no tiene perfil o intentas modificar el evento después del sorteo. |
 | `Could not find the function public.run_draw` | Falta ejecutar el SQL completo o no se concedieron permisos de `EXECUTE`. |
+| `Could not find the function public.invite_participant` / `my_invitations` / `leave_event` / `remove_participant` | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
 | `Could not find the function public.is_admin` / `admin_set_pairs` | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
 | No aparece el enlace **Admin** | El usuario no está en `app_admins` (ver sección 9) o falta reejecutar el SQL. |
 | El enlace del correo lleva a `localhost` | Configura `Site URL` y `Redirect URLs` en Supabase con la URL de Pages. |
 | El registro no inicia sesión | Confirmación de email activada: abre el enlace del correo. Para pruebas, desactívala temporalmente. |
 | «Falta configurar Supabase» | No existen `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` en el entorno de build. |
-| No encuentra usuarios al buscar por email | El usuario debe haberse registrado y el email debe coincidir parcialmente (mínimo 2 caracteres). |
+| No encuentra usuarios al buscar por código | Hay que escribir el código completo de 8 caracteres; no se busca por email ni por coincidencia parcial. |
+| No recibo invitaciones | El organizador debe buscarte por tu código en **Cuenta**. Revisa la bandeja **Avisos**. |
+| No puedo editar, salir ni quitar participantes | El sorteo ya se realizó: la lista y los datos quedan cerrados. |
 
 ---
 
@@ -326,14 +357,16 @@ funciona sin configurar redirecciones en el servidor.
 `public.run_draw(p_event)`:
 
 1. Comprueba que quien llama es el organizador.
-2. Carga los participantes en orden aleatorio.
-3. Exige al menos 2 participantes.
-4. Borra asignaciones anteriores del evento (permite volver a sortear).
-5. Genera un **ciclo cerrado**: `participante[i] → participante[i+1]`, y el último regala al primero.
-6. Marca `events.drawn_at`.
+2. Rechaza la operación si `events.drawn_at` ya tiene valor.
+3. Carga los participantes aceptados en orden aleatorio.
+4. Exige al menos 2 participantes.
+5. Limpia asignaciones previas solo como medida defensiva.
+6. Genera un **ciclo cerrado**: `participante[i] → participante[i+1]`, y el último regala al primero.
+7. Marca `events.drawn_at` y rechaza las invitaciones que sigan pendientes.
 
 Esto garantiza que nadie se saque a sí mismo, que todos regalen y reciban exactamente una vez, y
-que el reparto no forme parejas sueltas sino un único círculo.
+que el reparto no forme parejas sueltas sino un único círculo. El resultado es definitivo: la interfaz
+oculta el botón de sortear y la base de datos impide repetirlo.
 
 ---
 
@@ -368,21 +401,30 @@ delete from public.app_admins
 | Acción | Admin |
 | --- | :---: |
 | Ver cualquier evento y su lista de participantes | ✅ |
-| Añadir o quitar participantes | ❌ (lo hace el organizador) |
-| Emparejar a mano si el evento no se ha sorteado | ✅ |
-| Cambiar parejas después del sorteo | ❌ (bloqueado en la base de datos) |
-| Leer las asignaciones ajenas desde la API | ❌ |
+| Ver las invitaciones pendientes de un evento | ✅ |
+| Invitar, añadir o quitar participantes | ❌ (lo hace el organizador) |
+| Emparejar a mano antes del sorteo | ✅ |
+| Consultar todas las parejas | ✅ |
+| Cambiar parejas después del sorteo | ✅ |
+| Leer las asignaciones ajenas desde la API | ✅ |
 | Ejecutar el sorteo aleatorio | Solo si organiza ese evento |
 
 Al guardar un emparejamiento manual se valida que estén todos los participantes, sin repetir a
-nadie y sin que alguien se regale a sí mismo. Después se cierran las inscripciones y el sorteo
-(`drawn_at`), y cada participante sigue viendo únicamente su propia pareja.
+nadie y sin que alguien se regale a sí mismo. Si el evento no estaba sorteado, se cierran las
+inscripciones y el sorteo (`drawn_at`), y las invitaciones pendientes quedan rechazadas. Si ya
+estaba sorteado, se reemplazan las parejas y se conserva la fecha original. Cada participante sigue
+viendo únicamente su propia pareja; solo administración puede consultar el conjunto completo.
 
 ### Actualizar una base de datos ya existente
 
 Si ya habías ejecutado `schema.sql` antes de esta versión, **vuelve a ejecutarlo completo**. Es
 idempotente (`create ... if not exists`, `create or replace`, `drop policy if exists`): no borra
-eventos, participantes ni asignaciones.
+eventos, participantes ni asignaciones. Añadirá `profiles.code` (con códigos únicos para los perfiles
+existentes), permitirá nombres visibles repetidos con espacios y acentos, y creará la tabla
+`event_invitations` y las funciones de invitación, salida y baja de participantes. También amplía la
+política de lectura de `assignments` para administradores y permite que `admin_set_pairs()` ajuste
+parejas después del sorteo. Los participantes actuales siguen dentro del evento; las nuevas altas
+pasan por invitación.
 
 ---
 

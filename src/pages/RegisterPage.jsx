@@ -2,10 +2,13 @@ import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import Alert from '../components/Alert'
 import { useAuth } from '../context/AuthContext'
-import { isUsernameAvailable } from '../lib/api'
 import { translateError } from '../lib/errors'
 
-const USERNAME_RE = /^[A-Za-z0-9_.-]{3,24}$/
+const USERNAME_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ0-9 .'_-]{2,40}$/
+
+function normalizeUsername(value) {
+  return value.trim().replace(/\s+/g, ' ')
+}
 
 export default function RegisterPage() {
   const { user, signUp } = useAuth()
@@ -25,10 +28,12 @@ export default function RegisterPage() {
     event.preventDefault()
     setError('')
 
-    const cleanUsername = username.trim()
+    const cleanUsername = normalizeUsername(username)
 
-    if (!USERNAME_RE.test(cleanUsername)) {
-      setError('El usuario debe tener entre 3 y 24 caracteres: letras, números, punto, guion o guion bajo.')
+    if (!USERNAME_RE.test(cleanUsername) || !/[A-Za-zÀ-ÖØ-öø-ÿ0-9]/.test(cleanUsername)) {
+      setError(
+        'El nombre debe tener entre 2 y 40 caracteres y puede incluir letras, espacios, números, punto, guion o guion bajo. No necesitas añadir números ni guiones.'
+      )
       return
     }
     if (!email.trim()) {
@@ -47,12 +52,6 @@ export default function RegisterPage() {
     setSubmitting(true)
 
     try {
-      const available = await isUsernameAvailable(cleanUsername)
-      if (!available) {
-        setError('Ese nombre de usuario ya está en uso. Prueba con otro.')
-        return
-      }
-
       const { data, error: authError } = await signUp({
         username: cleanUsername,
         email: email.trim(),
@@ -114,7 +113,8 @@ export default function RegisterPage() {
           <p className="eyebrow">Únete al juego</p>
           <h1>Crea tu cuenta</h1>
           <p className="auth-subtitle">
-            Con tu usuario te encontrarán tus amigos para invitarte a sus intercambios.
+            Escribe tu nombre con normalidad. Para que te inviten usarás el código público que se
+            genera automáticamente.
           </p>
         </header>
 
@@ -126,18 +126,21 @@ export default function RegisterPage() {
 
         <form className="form" onSubmit={handleSubmit} noValidate>
           <label className="field">
-            <span className="field-label">Nombre de usuario</span>
+            <span className="field-label">Nombre visible</span>
             <input
               type="text"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
-              autoComplete="username"
-              placeholder="maria.garcia"
-              minLength={3}
-              maxLength={24}
+              autoComplete="name"
+              placeholder="María García"
+              minLength={2}
+              maxLength={40}
               required
             />
-            <span className="field-hint">Así te buscarán tus amigos. Debe ser único.</span>
+            <span className="field-hint">
+              Puedes usar tu nombre normal; no hace falta añadir números ni guiones. El código
+              público se genera al crear la cuenta.
+            </span>
           </label>
 
           <label className="field">

@@ -15,8 +15,22 @@ export default function AccountPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [copyMessage, setCopyMessage] = useState('')
 
   const username = profile?.username ?? ''
+
+  async function handleCopyCode() {
+    if (!profile?.code) return
+
+    try {
+      await navigator.clipboard.writeText(profile.code)
+      setCopyMessage('Código copiado.')
+    } catch {
+      setCopyMessage('No pudimos copiarlo; selecciona el código manualmente.')
+    }
+
+    window.setTimeout(() => setCopyMessage(''), 2500)
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -92,7 +106,7 @@ export default function AccountPage() {
               {initials(username || user?.email || '?')}
             </span>
             <div className="account-profile-info">
-              <strong>{username || 'Sin nombre de usuario'}</strong>
+              <strong>{username || 'Sin nombre visible'}</strong>
               <span>{user?.email}</span>
               {profile?.created_at && (
                 <span className="participant-sub">En Zas! desde {formatDate(profile.created_at)}</span>
@@ -100,8 +114,28 @@ export default function AccountPage() {
             </div>
           </div>
 
+          <div className="account-code">
+            <span className="field-label">Tu código público</span>
+            <div className="code-box">
+              <code>{profile?.code ?? '—'}</code>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={handleCopyCode}
+                disabled={!profile?.code}
+              >
+                Copiar
+              </button>
+            </div>
+            {copyMessage && <span className="field-hint">{copyMessage}</span>}
+            <span className="field-hint">
+              Compártelo con quien organice un evento para que pueda invitarte sin confusiones.
+            </span>
+          </div>
+
           <p className="hint">
-            Tu nombre de usuario es el que ven los demás participantes. El correo solo se usa para
+            Tu nombre visible es el que ven los demás participantes y puede repetirse. El código
+            público es el que te identifica para las invitaciones. El correo solo se usa para
             iniciar sesión y nunca se muestra en los eventos.
           </p>
         </section>

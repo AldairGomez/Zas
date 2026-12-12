@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react'
 import { supabase } from '../lib/supabase'
-import { fetchIsAdmin } from '../lib/api'
+import { fetchIsAdmin, fetchPendingInvitationCount } from '../lib/api'
 
 const AuthContext = createContext(null)
 
@@ -47,6 +47,8 @@ export function AuthProvider({ children }) {
   const [profileError, setProfileError] = useState('')
   // null = todavía no sabemos si es admin (consulta en curso).
   const [isAdmin, setIsAdmin] = useState(null)
+  // Invitaciones pendientes para el badge de la cabecera.
+  const [pendingInvitations, setPendingInvitations] = useState(0)
   // true cuando el usuario llega desde un enlace de recuperación de contraseña.
   const [recovery, setRecovery] = useState(() => {
     try {
@@ -83,7 +85,7 @@ export function AuthProvider({ children }) {
         setRecovery(true)
       }
 
-      if (event === 'SIGNED_IN') {
+      if (event === 'SIGNED_OUT') {
         try {
           sessionStorage.removeItem(RECOVERY_KEY)
         } catch {
@@ -111,7 +113,7 @@ export function AuthProvider({ children }) {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id,username,created_at')
+        .select('id,username,code,created_at')
         .eq('id', userId)
         .maybeSingle()
 
@@ -177,12 +179,61 @@ export function AuthProvider({ children }) {
     }
   }, [userId])
 
+  // 4. Contar invitaciones pendientes para el aviso de la cabecera.
+  const refreshPendingInvitations = useCallback(async () => {
+    if (!userId) {
+      setPendingInvitations(0)
+      return 0
+    }
+
+    try {
+      const count = await fetchPendingInvitationCount(userId)
+      setPendingInvitations(count)
+      return count
+    } catch (error) {
+      console.warn('No se pudieron cargar las invitaciones pendientes:', error?.message)
+      setPendingInvitations(0)
+      return 0
+    }
+  }, [userId])
+
+  useEffect(() => {
+    if (!userId) {
+      setPendingInvitations(0)
+      return undefined
+    }
+
+    let active = true
+    fetchPendingInvitationCount(userId)
+      .then((count) => {
+        if (active) setPendingInvitations(count)
+      })
+      .catch((error) => {
+        if (!active) return
+        console.warn('No se pudieron cargar las invitaciones pendientes:', error?.message)
+        setPendingInvitations(0)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [userId])
+
   const signIn = useCallback(async (email, password) => {
-    return supabase.auth.signInWithPassword({ email, password })
+    const result = await supabase.auth.signInWithPassword({ email, password })
+    if (!result.error) {
+      try {
+        sessionStorage.removeItem(RECOVERY_KEY)
+      } catch {
+        // Ignorado.
+      }
+      setRecovery(false)
+    }
+    return result
   }, [])
 
   const signUp = useCallback(async ({ email, password, username }) => {
-    return supabase.auth.signUp({
+    const result = await supabase.auth.signUp({
       email,
       password,
       options: {
@@ -192,6 +243,15 @@ export function AuthProvider({ children }) {
         emailRedirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).href,
       },
     })
+    if (!result.error) {
+      try {
+        sessionStorage.removeItem(RECOVERY_KEY)
+      } catch {
+        // Ignorado.
+      }
+      setRecovery(false)
+    }
+    return result
   }, [])
 
   const signOut = useCallback(async () => {
@@ -199,6 +259,7 @@ export function AuthProvider({ children }) {
     if (!error) {
       setProfile(null)
       setIsAdmin(false)
+      setPendingInvitations(0)
       setRecovery(false)
       try {
         sessionStorage.removeItem(RECOVERY_KEY)
@@ -265,6 +326,7 @@ export function AuthProvider({ children }) {
       profileLoading,
       profileError,
       isAdmin,
+      pendingInvitations,
       recovery,
       signIn,
       signUp,
@@ -273,6 +335,7 @@ export function AuthProvider({ children }) {
       changePassword,
       finishRecovery,
       refreshProfile,
+      refreshPendingInvitations,
     }),
     [
       session,
@@ -281,6 +344,7 @@ export function AuthProvider({ children }) {
       profileLoading,
       profileError,
       isAdmin,
+      pendingInvitations,
       recovery,
       signIn,
       signUp,
@@ -289,6 +353,7 @@ export function AuthProvider({ children }) {
       changePassword,
       finishRecovery,
       refreshProfile,
+      refreshPendingInvitations,
     ]
   )
 

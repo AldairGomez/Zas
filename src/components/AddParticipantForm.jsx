@@ -4,7 +4,13 @@ import { searchProfiles } from '../lib/api'
 import { translateError } from '../lib/errors'
 import { initials } from '../lib/format'
 
-export default function AddParticipantForm({ existingIds = [], onAdd }) {
+const CODE_LENGTH = 8
+
+export default function AddParticipantForm({
+  existingIds = [],
+  invitedIds = [],
+  onAdd,
+}) {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState([])
   const [searching, setSearching] = useState(false)
@@ -13,11 +19,12 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
   const [addingId, setAddingId] = useState(null)
 
   const existing = new Set(existingIds)
+  const invited = new Set(invitedIds)
 
   useEffect(() => {
     const term = query.trim()
 
-    if (term.length < 2) {
+    if (term.length !== CODE_LENGTH) {
       setResults([])
       setHasSearched(false)
       setSearchError('')
@@ -26,6 +33,8 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
     }
 
     let active = true
+    setResults([])
+    setHasSearched(false)
     setSearching(true)
 
     const timer = setTimeout(() => {
@@ -63,7 +72,7 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
       setResults([])
       setHasSearched(false)
     } catch (error) {
-      setSearchError(translateError(error, 'No pudimos agregar al participante.'))
+      setSearchError(translateError(error, 'No pudimos enviar la invitación.'))
     } finally {
       setAddingId(null)
     }
@@ -72,18 +81,25 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
   return (
     <div className="add-participant">
       <label className="field">
-        <span className="field-label">Añadir participante</span>
+        <span className="field-label">Invitar participante</span>
         <input
           type="search"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Busca por username o email…"
+          onChange={(event) =>
+            setQuery(event.target.value.toUpperCase().replace(/\s+/g, ''))
+          }
+          placeholder="Código de 8 caracteres…"
           autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          maxLength={CODE_LENGTH}
         />
-        <span className="field-hint">Escribe al menos 2 caracteres.</span>
+        <span className="field-hint">
+          Pide su código público (lo encontrarás en su cuenta) y escríbelo completo.
+        </span>
       </label>
 
-      {searching && <p className="hint">Buscando jugadores…</p>}
+      {searching && <p className="hint">Buscando jugador…</p>}
 
       {searchError && (
         <Alert variant="error" onClose={() => setSearchError('')}>
@@ -92,13 +108,16 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
       )}
 
       {!searching && hasSearched && results.length === 0 && !searchError && (
-        <p className="hint">No encontramos usuarios con esa búsqueda. Comprueba el username.</p>
+        <p className="hint">
+          No encontramos a nadie con ese código. Comprueba que esté bien escrito.
+        </p>
       )}
 
       {results.length > 0 && (
         <ul className="search-results">
           {results.map((profile) => {
             const alreadyIn = existing.has(profile.id)
+            const alreadyInvited = invited.has(profile.id)
             const adding = addingId === profile.id
 
             return (
@@ -108,15 +127,25 @@ export default function AddParticipantForm({ existingIds = [], onAdd }) {
                 </span>
                 <span className="search-result-info">
                   <strong>{profile.username}</strong>
+                  <span className="search-result-code">Código {profile.code}</span>
                   {alreadyIn && <span className="badge badge-muted">Ya participa</span>}
+                  {!alreadyIn && alreadyInvited && (
+                    <span className="badge badge-gold">Invitación enviada</span>
+                  )}
                 </span>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={() => handleAdd(profile)}
-                  disabled={alreadyIn || addingId !== null}
+                  disabled={alreadyIn || alreadyInvited || addingId !== null}
                 >
-                  {adding ? 'Añadiendo…' : alreadyIn ? 'Añadido' : 'Agregar'}
+                  {adding
+                    ? 'Invitando…'
+                    : alreadyIn
+                      ? 'Añadido'
+                      : alreadyInvited
+                        ? 'Invitado'
+                        : 'Invitar'}
                 </button>
               </li>
             )

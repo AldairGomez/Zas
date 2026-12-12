@@ -7,17 +7,24 @@
 --    3. Pega TODO este archivo y pulsa "Run"
 --
 --  Diseño de seguridad:
---    · profiles           → solo username. El email vive en auth.users y NUNCA
---                           se expone en la API pública.
+--    · profiles           → nombre visible y código público de invitación. El
+--                           nombre no identifica de forma única: el código sí.
+--                           El email vive en auth.users y NUNCA se expone.
 --    · events             → visibles solo para organizador y participantes.
---    · event_participants → el organizador añade/quita gente solo antes del sorteo.
---    · assignments        → cada usuario SOLO puede leer su propia fila
---                           (angel_id = auth.uid()). El sorteo se ejecuta en una
---                           función SECURITY DEFINER, así nadie puede insertar
---                           ni leer asignaciones ajenas desde el cliente.
+--    · event_participants → solo se entra aceptando una invitación. Las bajas
+--                           pasan por leave_event/remove_participant, que
+--                           bloquean el evento y respetan el sorteo.
+--    · event_invitations  → invitaciones pendientes/aceptadas/rechazadas.
+--                           La aceptación se hace con una función SECURITY
+--                           DEFINER; no se puede insertar directamente.
+--    · assignments        → cada usuario puede leer su propia fila
+--                           (angel_id = auth.uid()); los administradores pueden
+--                           leer todas. El sorteo se ejecuta en una función
+--                           SECURITY DEFINER, así nadie puede insertar ni leer
+--                           asignaciones ajenas desde el cliente.
 --    · app_admins         → administradores globales. Ven cualquier evento y
---                           pueden emparejar a mano SOLO antes del sorteo; una
---                           vez sorteado, ni el admin puede cambiarlo.
+--                           pueden consultar y ajustar las parejas antes o
+--                           después del sorteo.
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -33,16 +40,38 @@ create extension if not exists pgcrypto with schema extensions;
 create table if not exists public.profiles (
   id         uuid primary key references auth.users (id) on delete cascade,
   username   text not null,
+  -- Código público para invitar sin ambigüedad (se rellena más abajo).
+  code       text,
   created_at timestamptz not null default now(),
-  constraint profiles_username_format check (username ~ '^[A-Za-z0-9_.-]{3,24}$')
+  constraint profiles_username_format check (
+    username = btrim(username)
+    and char_length(username) between 2 and 40
+    and username ~ '^[A-Za-zÀ-ÖØ-öø-ÿ0-9 .''_-]+$'
+    and username ~ '[A-Za-zÀ-ÖØ-öø-ÿ0-9]'
+  )
 );
+
+-- Compatibilidad con bases creadas antes de existir el código de usuario.
+alter table public.profiles add column if not exists code text;
+
+-- El nombre visible ya no es un identificador único: puede repetirse y admite
+-- nombres normales con espacios y acentos. El código público es el que permite
+-- invitar o buscar a una persona concreta sin ambigüedad.
+alter table public.profiles drop constraint if exists profiles_username_format;
+alter table public.profiles add constraint profiles_username_format check (
+  username = btrim(username)
+  and char_length(username) between 2 and 40
+  and username ~ '^[A-Za-zÀ-ÖØ-öø-ÿ0-9 .''_-]+$'
+  and username ~ '[A-Za-zÀ-ÖØ-öø-ÿ0-9]'
+);
+drop index if exists public.profiles_username_lower_key;
 
 comment on table public.profiles is
   'Perfil público del jugador. El email no se guarda aquí: permanece en auth.users.';
-
--- Username único sin distinguir mayúsculas/minúsculas.
-create unique index if not exists profiles_username_lower_key
-  on public.profiles (lower(username));
+comment on column public.profiles.username is
+  'Nombre visible. Puede repetirse; el código público identifica al usuario.';
+comment on column public.profiles.code is
+  'Código público de 8 caracteres para invitar a un usuario sin confundirlo con otro.';
 
 -- Evento del Juego del Ángel.
 create table if not exists public.events (
@@ -93,12 +122,37 @@ create table if not exists public.assignments (
   constraint assignments_unique_giftee unique (event_id, giftee_id)
 );
 
+-- Invitaciones a participar. El organizador invita por código de usuario y el
+-- invitado acepta o rechaza desde su bandeja de avisos.
+create table if not exists public.event_invitations (
+  id           uuid primary key default gen_random_uuid(),
+  event_id     uuid not null,
+  inviter_id   uuid not null,
+  invitee_id   uuid not null,
+  status       text not null default 'pending',
+  created_at   timestamptz not null default now(),
+  responded_at timestamptz,
+  constraint event_invitations_event_id_fkey foreign key (event_id)
+    references public.events (id) on delete cascade,
+  constraint event_invitations_inviter_id_fkey foreign key (inviter_id)
+    references public.profiles (id) on delete cascade,
+  constraint event_invitations_invitee_id_fkey foreign key (invitee_id)
+    references public.profiles (id) on delete cascade,
+  constraint event_invitations_status_ok
+    check (status in ('pending', 'accepted', 'rejected')),
+  constraint event_invitations_unique_invitee unique (event_id, invitee_id)
+);
+
 create index if not exists event_participants_user_idx
   on public.event_participants (user_id);
 create index if not exists assignments_angel_idx
   on public.assignments (angel_id);
 create index if not exists assignments_event_idx
   on public.assignments (event_id);
+create index if not exists event_invitations_invitee_idx
+  on public.event_invitations (invitee_id, status);
+create index if not exists event_invitations_event_idx
+  on public.event_invitations (event_id);
 
 -- Administradores globales de la plataforma, independientes de quién organiza
 -- cada evento. Se gestionan SOLO desde el SQL Editor (o con service_role):
@@ -113,6 +167,81 @@ create table if not exists public.app_admins (
 --    Evitan recursión de políticas y permiten comprobar pertenencia sin
 --    exponer datos de otras filas.
 -- ---------------------------------------------------------------------------
+
+-- Genera un código de invitación único. Se usa como valor por defecto de
+-- profiles.code; el alfabeto evita caracteres confundibles (0/O, 1/I).
+create or replace function public.generate_user_code()
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  v_code     text;
+  v_taken    boolean;
+  v_i        integer;
+begin
+  loop
+    v_code := '';
+    for v_i in 1..8 loop
+      v_code := v_code || substr(
+        v_alphabet,
+        1 + floor(random() * length(v_alphabet))::integer,
+        1
+      );
+    end loop;
+
+    select exists (
+      select 1 from public.profiles where upper(code) = v_code
+    ) into v_taken;
+
+    exit when not v_taken;
+  end loop;
+
+  return v_code;
+end;
+$$;
+
+-- Rellena los perfiles existentes y deja el código listo para nuevas cuentas.
+-- Se hace fila a fila para que cada SELECT de generate_user_code vea los
+-- códigos ya asignados en esta misma migración.
+do $$
+declare
+  v_profile_id uuid;
+begin
+  for v_profile_id in
+    select id from public.profiles where code is null
+  loop
+    update public.profiles
+       set code = public.generate_user_code()
+     where id = v_profile_id;
+  end loop;
+end $$;
+
+alter table public.profiles
+  alter column code set default public.generate_user_code();
+
+alter table public.profiles
+  alter column code set not null;
+
+create unique index if not exists profiles_code_key
+  on public.profiles (upper(code));
+
+do $$
+begin
+  if not exists (
+    select 1
+      from pg_constraint
+     where conname = 'profiles_code_format'
+       and conrelid = 'public.profiles'::regclass
+  ) then
+    alter table public.profiles
+      add constraint profiles_code_format check (code ~ '^[A-Z0-9]{8}$');
+  end if;
+end $$;
+
 create or replace function public.is_event_participant(p_event uuid)
 returns boolean
 language sql
@@ -187,22 +316,27 @@ begin
     v_base := split_part(coalesce(new.email, ''), '@', 1);
   end if;
 
-  v_base := regexp_replace(v_base, '[^A-Za-z0-9_.-]', '', 'g');
-  v_base := left(v_base, 24);
+  v_base := regexp_replace(
+    v_base,
+    '[^A-Za-zÀ-ÖØ-öø-ÿ0-9 .''_-]',
+    '',
+    'g'
+  );
+  v_base := btrim(regexp_replace(v_base, '\s+', ' ', 'g'));
+  v_base := left(v_base, 40);
 
-  if char_length(v_base) < 3 then
-    v_base := 'jugador_' || substr(replace(new.id::text, '-', ''), 1, 6);
+  if char_length(v_base) < 2
+     or v_base !~ '[A-Za-zÀ-ÖØ-öø-ÿ0-9]' then
+    v_base := 'Jugador';
   end if;
 
   begin
     insert into public.profiles (id, username) values (new.id, v_base);
   exception when unique_violation then
-    -- El username ya existe: añadimos un sufijo único.
+    -- Colisión del código público (muy improbable): al reintentar, el valor
+    -- por defecto de `code` se vuelve a generar. El nombre sí puede repetirse.
     insert into public.profiles (id, username)
-    values (
-      new.id,
-      left(v_base, 18) || '_' || substr(replace(new.id::text, '-', ''), 1, 4)
-    )
+    values (new.id, v_base)
     on conflict (id) do nothing;
   end;
 
@@ -239,45 +373,325 @@ create trigger events_add_organizer
 -- 4. Utilidades de registro y búsqueda
 -- ---------------------------------------------------------------------------
 
--- ¿Está libre ese username? (granted a anon porque se usa antes de registrarse)
-create or replace function public.username_available(p_username text)
-returns boolean
+-- El nombre visible no es único y ya no se comprueba su disponibilidad. El
+-- código público es el identificador que se comparte para recibir invitaciones.
+drop function if exists public.username_available(text);
+
+-- Busca un usuario por su código exacto. No se busca por email ni por
+-- coincidencia parcial: así se evita enumerar cuentas y se invita sin errores.
+drop function if exists public.search_profiles(text);
+create or replace function public.search_profiles(p_query text)
+returns table (id uuid, username text, code text)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select p.id, p.username, p.code
+  from public.profiles p
+  where auth.uid() is not null
+    and char_length(btrim(coalesce(p_query, ''))) = 8
+    and p.id <> auth.uid()
+    and upper(p.code) = upper(btrim(p_query))
+  order by p.username
+  limit 1;
+$$;
+
+-- Invita a un usuario (por id; el frontend lo obtiene del código) a un evento.
+-- Solo el organizador puede invitar y solo antes del sorteo.
+create or replace function public.invite_participant(p_event uuid, p_user uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_drawn      timestamptz;
+  v_invitation uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión.' using errcode = '42501';
+  end if;
+
+  if p_user = auth.uid() then
+    raise exception 'No puedes invitarte a ti mismo.' using errcode = 'P0001';
+  end if;
+
+  select drawn_at into v_drawn
+    from public.events
+   where id = p_event
+     and organizer_id = auth.uid()
+   for update;
+
+  if not found then
+    raise exception 'Solo el organizador puede invitar a este evento.'
+      using errcode = '42501';
+  end if;
+
+  if v_drawn is not null then
+    raise exception 'El sorteo ya se realizó: no se pueden enviar invitaciones.'
+      using errcode = 'P0001';
+  end if;
+
+  if not exists (select 1 from public.profiles where id = p_user) then
+    raise exception 'Ese usuario no existe.' using errcode = 'P0001';
+  end if;
+
+  if exists (
+    select 1
+      from public.event_participants
+     where event_id = p_event
+       and user_id = p_user
+  ) then
+    raise exception 'Ese usuario ya participa en el evento.' using errcode = 'P0001';
+  end if;
+
+  insert into public.event_invitations (event_id, inviter_id, invitee_id)
+  values (p_event, auth.uid(), p_user)
+  on conflict (event_id, invitee_id) do update
+    set inviter_id   = excluded.inviter_id,
+        status       = 'pending',
+        responded_at = null,
+        created_at   = now()
+  returning id into v_invitation;
+
+  return v_invitation;
+end;
+$$;
+
+-- Acepta o rechaza una invitación. Al aceptar se añade al usuario a
+-- event_participants dentro de la misma transacción.
+create or replace function public.respond_invitation(
+  p_invitation uuid,
+  p_accept boolean
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_invitation public.event_invitations%rowtype;
+  v_event_id   uuid;
+  v_drawn      timestamptz;
+  v_status     text;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión.' using errcode = '42501';
+  end if;
+
+  -- Primero se bloquea el evento y después la invitación. Así el sorteo y la
+  -- respuesta nunca se cruzan: o el invitado entra antes del sorteo, o la
+  -- invitación queda rechazada.
+  select event_id into v_event_id
+    from public.event_invitations
+   where id = p_invitation
+     and invitee_id = auth.uid();
+
+  if not found then
+    raise exception 'La invitación no existe.' using errcode = 'P0001';
+  end if;
+
+  select drawn_at into v_drawn
+    from public.events
+   where id = v_event_id
+   for update;
+
+  if not found then
+    raise exception 'El evento ya no existe.' using errcode = 'P0001';
+  end if;
+
+  select * into v_invitation
+    from public.event_invitations
+   where id = p_invitation
+   for update;
+
+  if not found then
+    raise exception 'La invitación ya no existe.' using errcode = 'P0001';
+  end if;
+
+  if v_invitation.invitee_id <> auth.uid() then
+    raise exception 'Esta invitación no es tuya.' using errcode = '42501';
+  end if;
+
+  if v_invitation.status <> 'pending' then
+    raise exception 'Esta invitación ya fue respondida.' using errcode = 'P0001';
+  end if;
+
+  if coalesce(p_accept, false) then
+    if v_drawn is not null then
+      raise exception 'El sorteo ya se realizó: esta invitación ya no es válida.'
+        using errcode = 'P0001';
+    end if;
+
+    insert into public.event_participants (event_id, user_id)
+    values (v_invitation.event_id, auth.uid())
+    on conflict do nothing;
+
+    v_status := 'accepted';
+  else
+    v_status := 'rejected';
+  end if;
+
+  update public.event_invitations
+     set status = v_status,
+         responded_at = now()
+   where id = v_invitation.id;
+
+  return v_status;
+end;
+$$;
+
+-- Salir de un evento antes del sorteo. El organizador no puede salir: debe
+-- eliminar el evento si quiere cerrarlo.
+create or replace function public.leave_event(p_event uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_organizer uuid;
+  v_drawn     timestamptz;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión.' using errcode = '42501';
+  end if;
+
+  if not exists (
+    select 1
+      from public.event_participants
+     where event_id = p_event
+       and user_id = auth.uid()
+  ) then
+    raise exception 'No participas en este evento.' using errcode = 'P0001';
+  end if;
+
+  select organizer_id, drawn_at into v_organizer, v_drawn
+    from public.events
+   where id = p_event
+   for update;
+
+  if not found then
+    raise exception 'El evento no existe.' using errcode = 'P0001';
+  end if;
+
+  if v_organizer = auth.uid() then
+    raise exception 'El organizador no puede salir de su propio evento.'
+      using errcode = 'P0001';
+  end if;
+
+  if v_drawn is not null then
+    raise exception 'El sorteo ya se realizó: no puedes salir del evento.'
+      using errcode = 'P0001';
+  end if;
+
+  delete from public.event_participants
+   where event_id = p_event
+     and user_id = auth.uid();
+
+  delete from public.event_invitations
+   where event_id = p_event
+     and invitee_id = auth.uid();
+end;
+$$;
+
+-- Quitar a un participante antes del sorteo. Solo el organizador.
+create or replace function public.remove_participant(p_event uuid, p_user uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_drawn timestamptz;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión.' using errcode = '42501';
+  end if;
+
+  select drawn_at into v_drawn
+    from public.events
+   where id = p_event
+     and organizer_id = auth.uid()
+   for update;
+
+  if not found then
+    raise exception 'Solo el organizador puede quitar participantes.'
+      using errcode = '42501';
+  end if;
+
+  if v_drawn is not null then
+    raise exception 'El sorteo ya se realizó: no se pueden quitar participantes.'
+      using errcode = 'P0001';
+  end if;
+
+  if p_user = auth.uid() then
+    raise exception 'El organizador no puede quitarse a sí mismo del evento.'
+      using errcode = 'P0001';
+  end if;
+
+  delete from public.event_participants
+   where event_id = p_event
+     and user_id = p_user;
+
+  delete from public.event_invitations
+   where event_id = p_event
+     and invitee_id = p_user;
+end;
+$$;
+
+-- Bandeja de avisos del usuario autenticado. Se resuelve con SECURITY DEFINER
+-- para que el invitado vea los datos del evento sin poder leer el evento
+-- completo hasta que acepte la invitación.
+drop function if exists public.my_invitations();
+create or replace function public.my_invitations()
+returns table (
+  id                 uuid,
+  status             text,
+  created_at         timestamptz,
+  responded_at       timestamptz,
+  event_id           uuid,
+  event_name         text,
+  exchange_date      date,
+  suggested_amount   numeric,
+  currency           text,
+  drawn_at           timestamptz,
+  organizer_username text,
+  inviter_username   text,
+  is_participant     boolean
+)
 language sql
 stable
 security definer
 set search_path = public, pg_temp
 as $$
   select
-    p_username is not null
-    and btrim(p_username) ~ '^[A-Za-z0-9_.-]{3,24}$'
-    and not exists (
+    i.id,
+    i.status,
+    i.created_at,
+    i.responded_at,
+    e.id,
+    e.name,
+    e.exchange_date,
+    e.suggested_amount,
+    e.currency,
+    e.drawn_at,
+    organizer.username,
+    inviter.username,
+    exists (
       select 1
-      from public.profiles
-      where lower(username) = lower(btrim(p_username))
-    );
-$$;
-
--- Busca usuarios registrados por username O por email (nunca devuelve el email).
-create or replace function public.search_profiles(p_query text)
-returns table (id uuid, username text)
-language sql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-  select p.id, p.username
-  from public.profiles p
-  join auth.users u on u.id = p.id
-  where auth.uid() is not null
-    and btrim(coalesce(p_query, '')) <> ''
-    and char_length(btrim(p_query)) >= 2
-    and p.id <> auth.uid()
-    and (
-      p.username ilike '%' || btrim(p_query) || '%'
-      or u.email ilike '%' || btrim(p_query) || '%'
+        from public.event_participants ep
+       where ep.event_id = i.event_id
+         and ep.user_id = auth.uid()
     )
-  order by (lower(p.username) = lower(btrim(p_query))) desc, p.username
-  limit 10;
+  from public.event_invitations i
+  join public.events e on e.id = i.event_id
+  join public.profiles organizer on organizer.id = e.organizer_id
+  join public.profiles inviter on inviter.id = i.inviter_id
+  where i.invitee_id = auth.uid()
+  order by i.created_at desc
+  limit 50;
 $$;
 
 -- Crea el perfil si por algún motivo no existe (p. ej. usuario creado desde el
@@ -306,21 +720,30 @@ begin
 
   v_base := regexp_replace(
     split_part(coalesce(v_email, ''), '@', 1),
-    '[^A-Za-z0-9_.-]', '', 'g'
+    '[^A-Za-zÀ-ÖØ-öø-ÿ0-9 .''_-]',
+    '',
+    'g'
   );
-  v_base := left(v_base, 24);
+  v_base := btrim(regexp_replace(v_base, '\s+', ' ', 'g'));
+  v_base := left(v_base, 40);
 
-  if char_length(v_base) < 3 then
-    v_base := 'jugador_' || substr(replace(auth.uid()::text, '-', ''), 1, 6);
+  if char_length(v_base) < 2
+     or v_base !~ '[A-Za-zÀ-ÖØ-öø-ÿ0-9]' then
+    v_base := 'Jugador';
   end if;
 
-  insert into public.profiles (id, username)
-  values (
-    auth.uid(),
-    left(v_base, 18) || '_' || substr(replace(auth.uid()::text, '-', ''), 1, 4)
-  )
-  on conflict (id) do nothing
-  returning * into v_profile;
+  begin
+    insert into public.profiles (id, username)
+    values (auth.uid(), v_base)
+    on conflict (id) do nothing
+    returning * into v_profile;
+  exception when unique_violation then
+    -- Si el código generado coincide con otro, se reintenta con uno nuevo.
+    insert into public.profiles (id, username)
+    values (auth.uid(), v_base)
+    on conflict (id) do nothing
+    returning * into v_profile;
+  end;
 
   if v_profile.id is null then
     select * into v_profile from public.profiles where id = auth.uid();
@@ -360,17 +783,28 @@ declare
   v_participants uuid[];
   v_total        integer;
   v_i            integer;
+  v_drawn        timestamptz;
 begin
   if auth.uid() is null then
     raise exception 'Debes iniciar sesión.' using errcode = '42501';
   end if;
 
-  if not exists (
-    select 1 from public.events
-    where id = p_event and organizer_id = auth.uid()
-  ) then
+  -- Bloquea el evento para que un sorteo no pueda cruzarse con otro, con una
+  -- invitación o con la salida de un participante.
+  select drawn_at into v_drawn
+    from public.events
+   where id = p_event
+     and organizer_id = auth.uid()
+   for update;
+
+  if not found then
     raise exception 'Solo el organizador puede realizar el sorteo.'
       using errcode = '42501';
+  end if;
+
+  if v_drawn is not null then
+    raise exception 'El sorteo ya se realizó y no se puede repetir.'
+      using errcode = 'P0001';
   end if;
 
   select array_agg(user_id order by random())
@@ -385,7 +819,7 @@ begin
       using errcode = 'P0001';
   end if;
 
-  -- Si se vuelve a sortear, se reemplaza el resultado anterior.
+  -- Limpieza defensiva por si existieran asignaciones manuales sin drawn_at.
   delete from public.assignments where event_id = p_event;
 
   for v_i in 1..v_total loop
@@ -397,21 +831,27 @@ begin
     );
   end loop;
 
-  -- Conservamos la fecha del primer sorteo si ya estaba marcado.
   update public.events
-     set drawn_at = coalesce(drawn_at, now())
+     set drawn_at = now()
    where id = p_event;
+
+  -- Las invitaciones que sigan pendientes dejan de tener sentido.
+  update public.event_invitations
+     set status = 'rejected',
+         responded_at = now()
+   where event_id = p_event
+     and status = 'pending';
 
   return v_total;
 end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- 5b. Emparejamiento manual (SOLO administrador, SOLO antes del sorteo)
+-- 5b. Emparejamiento manual (SOLO administrador, antes o después del sorteo)
 --     Recibe un array JSON [{ "angel_id": "...", "giftee_id": "..." }, ...]
---     con TODOS los participantes del evento. Valida el reparto completo y
---     cierra el sorteo (drawn_at). Si el evento ya fue sorteado, falla: ni el
---     administrador puede cambiar el resultado.
+--     con TODOS los participantes del evento. Valida el reparto completo y,
+--     si el evento aún no se ha sorteado, lo cierra. Si ya estaba sorteado,
+--     reemplaza las parejas y conserva la fecha original del sorteo.
 -- ---------------------------------------------------------------------------
 create or replace function public.admin_set_pairs(p_event uuid, p_pairs jsonb)
 returns integer
@@ -435,14 +875,12 @@ begin
       using errcode = '42501';
   end if;
 
-  select drawn_at into v_drawn from public.events where id = p_event;
+  select drawn_at into v_drawn
+    from public.events
+   where id = p_event
+   for update;
   if not found then
     raise exception 'El evento no existe.' using errcode = 'P0001';
-  end if;
-
-  if v_drawn is not null then
-    raise exception 'El sorteo ya se realizó: no se pueden modificar las parejas.'
-      using errcode = 'P0001';
   end if;
 
   if p_pairs is null or jsonb_typeof(p_pairs) <> 'array' then
@@ -512,8 +950,8 @@ begin
       using errcode = 'P0001';
   end if;
 
-  -- No debería haber asignaciones previas (drawn_at es null), pero limpiamos
-  -- por si se crearon manualmente desde el panel de Supabase.
+  -- Se reemplazan las asignaciones existentes, tanto si el evento no se había
+  -- sorteado como si el administrador corrige un sorteo ya realizado.
   delete from public.assignments where event_id = p_event;
 
   insert into public.assignments (event_id, angel_id, giftee_id)
@@ -521,8 +959,15 @@ begin
     from unnest(v_angels, v_giftees) as t(angel, giftee);
 
   update public.events
-     set drawn_at = now()
+     set drawn_at = coalesce(v_drawn, now())
    where id = p_event;
+
+  -- Las invitaciones que sigan pendientes dejan de tener sentido.
+  update public.event_invitations
+     set status = 'rejected',
+         responded_at = now()
+   where event_id = p_event
+     and status = 'pending';
 
   return v_pairs;
 end;
@@ -536,6 +981,7 @@ alter table public.events             enable row level security;
 alter table public.event_participants enable row level security;
 alter table public.assignments        enable row level security;
 alter table public.app_admins         enable row level security;
+alter table public.event_invitations  enable row level security;
 
 -- --------------------------------- profiles --------------------------------
 drop policy if exists profiles_select_authenticated on public.profiles;
@@ -580,8 +1026,8 @@ create policy events_update_organizer
   on public.events
   for update
   to authenticated
-  using (organizer_id = auth.uid())
-  with check (organizer_id = auth.uid());
+  using (organizer_id = auth.uid() and drawn_at is null)
+  with check (organizer_id = auth.uid() and drawn_at is null);
 
 drop policy if exists events_delete_organizer on public.events;
 create policy events_delete_organizer
@@ -598,36 +1044,50 @@ create policy participants_select_members
   to authenticated
   using (public.can_view_event(event_id) or public.is_admin());
 
+-- No hay política de INSERT/UPDATE/DELETE: los participantes solo entran
+-- aceptando una invitación (respond_invitation) o mediante el trigger del
+-- organizador, y solo salen con leave_event/remove_participant, que bloquean
+-- el evento y comprueban que todavía no se haya sorteado.
 drop policy if exists participants_insert_organizer on public.event_participants;
-create policy participants_insert_organizer
-  on public.event_participants
-  for insert
+drop policy if exists participants_delete_before_draw on public.event_participants;
+
+-- ---------------------------- event_invitations ----------------------------
+-- El invitado ve las suyas, el organizador ve las que envió y un admin puede
+-- revisarlas. Insertar/actualizar solo se hace desde las funciones RPC.
+drop policy if exists invitations_select_involved on public.event_invitations;
+create policy invitations_select_involved
+  on public.event_invitations
+  for select
   to authenticated
-  with check (
-    public.is_event_organizer(event_id)
-    and not public.is_event_drawn(event_id)
+  using (
+    invitee_id = auth.uid()
+    or inviter_id = auth.uid()
+    or public.is_admin()
   );
 
-drop policy if exists participants_delete_before_draw on public.event_participants;
-create policy participants_delete_before_draw
-  on public.event_participants
+drop policy if exists invitations_delete_inviter on public.event_invitations;
+create policy invitations_delete_inviter
+  on public.event_invitations
   for delete
   to authenticated
   using (
-    (public.is_event_organizer(event_id) or user_id = auth.uid())
-    and not public.is_event_drawn(event_id)
+    inviter_id = auth.uid()
+    or public.is_event_organizer(event_id)
+    or public.is_admin()
   );
 
 -- ------------------------------- assignments -------------------------------
--- Única política: cada usuario ve SOLO la fila en la que es el ángel.
--- No hay políticas de INSERT/UPDATE/DELETE: el sorteo solo ocurre dentro de
--- public.run_draw(), que se ejecuta como SECURITY DEFINER.
+-- Cada usuario ve SOLO la fila en la que es el ángel; un administrador puede
+-- consultar todas. No hay políticas de INSERT/UPDATE/DELETE: las asignaciones
+-- solo se crean dentro de run_draw()/admin_set_pairs(), que se ejecutan como
+-- SECURITY DEFINER.
 drop policy if exists assignments_select_own on public.assignments;
-create policy assignments_select_own
+drop policy if exists assignments_select_own_or_admin on public.assignments;
+create policy assignments_select_own_or_admin
   on public.assignments
   for select
   to authenticated
-  using (angel_id = auth.uid());
+  using (angel_id = auth.uid() or public.is_admin());
 
 -- ---------------------------------------------------------------------------
 -- 7. Permisos
@@ -639,15 +1099,25 @@ revoke all on public.events             from anon, authenticated;
 revoke all on public.event_participants from anon, authenticated;
 revoke all on public.assignments        from anon, authenticated;
 revoke all on public.app_admins         from anon, authenticated;
+revoke all on public.event_invitations  from anon, authenticated;
 
-grant select, insert on public.profiles to authenticated;
+grant select on public.profiles to authenticated;
+grant insert (id, username) on public.profiles to authenticated;
 grant update (username) on public.profiles to authenticated;
 
-grant select, insert, delete on public.events to authenticated;
+-- El cliente no puede fijar drawn_at (ni created_at) al crear un evento.
+grant select, delete on public.events to authenticated;
+grant insert (id, organizer_id, name, suggested_amount, currency, exchange_date)
+  on public.events to authenticated;
 grant update (name, suggested_amount, currency, exchange_date)
   on public.events to authenticated;
 
-grant select, insert, delete on public.event_participants to authenticated;
+-- Los participantes solo entran desde respond_invitation() y solo salen desde
+-- leave_event()/remove_participant().
+grant select on public.event_participants to authenticated;
+
+-- Invitaciones: lectura y cancelación; insertar/responder va por RPC.
+grant select, delete on public.event_invitations to authenticated;
 
 -- Solo lectura: las asignaciones se crean únicamente con run_draw().
 grant select on public.assignments to authenticated;
@@ -662,6 +1132,12 @@ revoke execute on function public.ensure_profile()           from public, anon;
 revoke execute on function public.run_draw(uuid)             from public, anon;
 revoke execute on function public.is_admin()                 from public, anon;
 revoke execute on function public.admin_set_pairs(uuid, jsonb) from public, anon;
+revoke execute on function public.generate_user_code()       from public, anon;
+revoke execute on function public.invite_participant(uuid, uuid) from public, anon;
+revoke execute on function public.respond_invitation(uuid, boolean) from public, anon;
+revoke execute on function public.leave_event(uuid)          from public, anon;
+revoke execute on function public.remove_participant(uuid, uuid) from public, anon;
+revoke execute on function public.my_invitations()           from public, anon;
 
 grant execute on function public.is_event_participant(uuid) to authenticated;
 grant execute on function public.is_event_organizer(uuid)   to authenticated;
@@ -672,19 +1148,24 @@ grant execute on function public.ensure_profile()           to authenticated;
 grant execute on function public.run_draw(uuid)             to authenticated;
 grant execute on function public.is_admin()                 to authenticated;
 grant execute on function public.admin_set_pairs(uuid, jsonb) to authenticated;
-
--- Necesaria antes de iniciar sesión (pantalla de registro).
-revoke execute on function public.username_available(text) from public;
-grant execute on function public.username_available(text) to anon, authenticated;
+grant execute on function public.generate_user_code()       to authenticated;
+grant execute on function public.invite_participant(uuid, uuid) to authenticated;
+grant execute on function public.respond_invitation(uuid, boolean) to authenticated;
+grant execute on function public.leave_event(uuid)          to authenticated;
+grant execute on function public.remove_participant(uuid, uuid) to authenticated;
+grant execute on function public.my_invitations()           to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 8. Comprobación rápida (opcional)
---    Debe devolver las 5 tablas con rowsecurity = true.
+--    Debe devolver las 6 tablas con rowsecurity = true.
 -- ---------------------------------------------------------------------------
 -- select tablename, rowsecurity
 -- from pg_tables
 -- where schemaname = 'public'
---   and tablename in ('profiles', 'events', 'event_participants', 'assignments', 'app_admins');
+--   and tablename in (
+--     'profiles', 'events', 'event_participants', 'assignments',
+--     'app_admins', 'event_invitations'
+--   );
 
 -- ---------------------------------------------------------------------------
 -- 9. Nombrar administradores (opcional)

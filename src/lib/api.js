@@ -44,7 +44,7 @@ export async function fetchEvent(eventId) {
   const { data, error } = await supabase
     .from('events')
     .select(
-      `${EVENT_FIELDS},participants:event_participants(user_id,joined_at,profile:profiles!event_participants_user_id_fkey(id,username))`
+      `${EVENT_FIELDS},participants:event_participants(user_id,joined_at,profile:profiles!event_participants_user_id_fkey(id,username,code))`
     )
     .eq('id', eventId)
     .maybeSingle()
@@ -54,19 +54,56 @@ export async function fetchEvent(eventId) {
 }
 
 /**
- * Devuelve la asignación del usuario autenticado en ese evento (o null).
- * La política RLS "assignments_select_own" garantiza que solo llega
- * la fila en la que el usuario es el ángel.
+ * Invitaciones pendientes de un evento. RLS deja verlas al organizador que
+ * las envió y a los administradores.
  */
-export async function fetchMyAssignment(eventId) {
+export async function fetchEventInvitations(eventId) {
   const { data, error } = await supabase
-    .from('assignments')
-    .select('event_id,created_at,giftee:profiles!assignments_giftee_id_fkey(id,username)')
+    .from('event_invitations')
+    .select(
+      'id,status,created_at,invitee_id,invitee:profiles!event_invitations_invitee_id_fkey(id,username,code)'
+    )
     .eq('event_id', eventId)
-    .maybeSingle()
+    .eq('status', 'pending')
+    .order('created_at', { ascending: true })
 
   if (error) throw error
-  return data
+  return data ?? []
+}
+
+/** Bandeja de avisos: invitaciones recibidas por el usuario autenticado. */
+export async function fetchMyInvitations() {
+  const { data, error } = await supabase.rpc('my_invitations')
+  if (error) throw error
+  return data ?? []
+}
+
+/** Número de invitaciones pendientes para el badge de la cabecera. */
+export async function fetchPendingInvitationCount(userId) {
+  const { count, error } = await supabase
+    .from('event_invitations')
+    .select('id', { count: 'exact', head: true })
+    .eq('invitee_id', userId)
+    .eq('status', 'pending')
+
+  if (error) throw error
+  return count ?? 0
+}
+
+/**
+ * Asignaciones del evento. La RLS devuelve solo la fila del usuario; un
+ * administrador recibe todas para poder consultarlas y corregirlas.
+ */
+export async function fetchEventAssignments(eventId) {
+  const { data, error } = await supabase
+    .from('assignments')
+    .select(
+      'event_id,created_at,angel_id,giftee_id,giftee:profiles!assignments_giftee_id_fkey(id,username,code)'
+    )
+    .eq('event_id', eventId)
+
+  if (error) throw error
+  return data ?? []
 }
 
 export async function createEvent({ name, suggestedAmount, currency, exchangeDate, organizerId }) {
@@ -87,26 +124,86 @@ export async function createEvent({ name, suggestedAmount, currency, exchangeDat
   return { id }
 }
 
-export async function addParticipant(eventId, userId) {
-  const { error } = await supabase
-    .from('event_participants')
-    .insert({ event_id: eventId, user_id: userId })
+export async function updateEvent(
+  eventId,
+  { name, suggestedAmount, currency, exchangeDate }
+) {
+  const { data, error } = await supabase
+    .from('events')
+    .update({
+      name,
+      suggested_amount: suggestedAmount,
+      currency,
+      exchange_date: exchangeDate,
+    })
+    .eq('id', eventId)
+    .is('drawn_at', null)
+    .select('id')
 
-  if (error) {
-    if (error.code === '23505') {
-      throw new Error('Ese usuario ya participa en el evento.')
-    }
-    throw error
+  if (error) throw error
+  if (!data?.length) {
+    throw new Error('El evento ya fue sorteado o no tienes permiso para editarlo.')
+  }
+}
+
+export async function deleteEvent(eventId) {
+  const { data, error } = await supabase
+    .from('events')
+    .delete()
+    .eq('id', eventId)
+    .select('id')
+
+  if (error) throw error
+  if (!data?.length) {
+    throw new Error('No pudimos eliminar el evento o no tienes permiso para hacerlo.')
+  }
+}
+
+/** Envía una invitación; el usuario la acepta o rechaza desde su bandeja. */
+export async function inviteParticipant(eventId, userId) {
+  const { data, error } = await supabase.rpc('invite_participant', {
+    p_event: eventId,
+    p_user: userId,
+  })
+
+  if (error) throw error
+  return data
+}
+
+export async function respondInvitation(invitationId, accept) {
+  const { data, error } = await supabase.rpc('respond_invitation', {
+    p_invitation: invitationId,
+    p_accept: accept,
+  })
+
+  if (error) throw error
+  return data
+}
+
+export async function cancelInvitation(invitationId) {
+  const { data, error } = await supabase
+    .from('event_invitations')
+    .delete()
+    .eq('id', invitationId)
+    .select('id')
+
+  if (error) throw error
+  if (!data?.length) {
+    throw new Error('No pudimos cancelar la invitación.')
   }
 }
 
 export async function removeParticipant(eventId, userId) {
-  const { error } = await supabase
-    .from('event_participants')
-    .delete()
-    .eq('event_id', eventId)
-    .eq('user_id', userId)
+  const { error } = await supabase.rpc('remove_participant', {
+    p_event: eventId,
+    p_user: userId,
+  })
 
+  if (error) throw error
+}
+
+export async function leaveEvent(eventId) {
+  const { error } = await supabase.rpc('leave_event', { p_event: eventId })
   if (error) throw error
 }
 
@@ -124,9 +221,10 @@ export async function fetchIsAdmin() {
 }
 
 /**
- * Emparejamiento manual (solo admin y solo antes del sorteo).
+ * Emparejamiento manual (solo admin, antes o después del sorteo).
  * `pairs` es un array [{ angel_id, giftee_id }] con todos los participantes.
- * La función SQL valida el reparto completo y cierra el sorteo.
+ * La función SQL valida el reparto completo; si el sorteo ya existía,
+ * reemplaza las parejas y conserva su fecha original.
  */
 export async function adminSetPairs(eventId, pairs) {
   const { data, error } = await supabase.rpc('admin_set_pairs', {
@@ -139,17 +237,9 @@ export async function adminSetPairs(eventId, pairs) {
 
 export async function searchProfiles(query) {
   const term = query.trim()
-  if (term.length < 2) return []
+  if (term.length !== 8) return []
 
   const { data, error } = await supabase.rpc('search_profiles', { p_query: term })
   if (error) throw error
   return data ?? []
-}
-
-export async function isUsernameAvailable(username) {
-  const { data, error } = await supabase.rpc('username_available', {
-    p_username: username,
-  })
-  if (error) throw error
-  return Boolean(data)
 }

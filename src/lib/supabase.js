@@ -8,7 +8,7 @@ export const isSupabaseConfigured = Boolean(url && anonKey)
 if (!isSupabaseConfigured) {
   console.warn(
     '[Supabase] Faltan VITE_SUPABASE_URL y/o VITE_SUPABASE_ANON_KEY. ' +
-      'Copia .env.example a .env, rellena las credenciales y reinicia el servidor.'
+      'Crea un archivo .env con las credenciales y reinicia el servidor.'
   )
 }
 

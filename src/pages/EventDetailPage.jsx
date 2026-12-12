@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import AddParticipantForm from '../components/AddParticipantForm'
 import AdminPairing from '../components/AdminPairing'
 import Alert from '../components/Alert'
@@ -7,9 +7,13 @@ import Loader from '../components/Loader'
 import MyAssignment from '../components/MyAssignment'
 import { useAuth } from '../context/AuthContext'
 import {
-  addParticipant,
+  cancelInvitation,
+  deleteEvent,
   fetchEvent,
-  fetchMyAssignment,
+  fetchEventAssignments,
+  fetchEventInvitations,
+  inviteParticipant,
+  leaveEvent,
   removeParticipant,
   runDraw,
 } from '../lib/api'
@@ -19,9 +23,12 @@ import { formatAmount, formatDate, formatDateTime, initials } from '../lib/forma
 export default function EventDetailPage() {
   const { eventId } = useParams()
   const { user, isAdmin } = useAuth()
+  const navigate = useNavigate()
 
   const [event, setEvent] = useState(null)
   const [assignment, setAssignment] = useState(null)
+  const [assignments, setAssignments] = useState([])
+  const [invitations, setInvitations] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
@@ -30,6 +37,11 @@ export default function EventDetailPage() {
   const [confirmingDraw, setConfirmingDraw] = useState(false)
   const [drawing, setDrawing] = useState(false)
   const [pendingRemove, setPendingRemove] = useState(null)
+  const [pendingInviteCancel, setPendingInviteCancel] = useState(null)
+  const [confirmingLeave, setConfirmingLeave] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const requestRef = useRef(0)
 
@@ -41,15 +53,20 @@ export default function EventDetailPage() {
       if (initial) setLoading(true)
 
       try {
-        const [nextEvent, nextAssignment] = await Promise.all([
+        const [nextEvent, nextAssignments, nextInvitations] = await Promise.all([
           fetchEvent(eventId),
-          fetchMyAssignment(eventId),
+          fetchEventAssignments(eventId),
+          fetchEventInvitations(eventId),
         ])
 
         if (requestId !== requestRef.current) return
 
         setEvent(nextEvent)
-        setAssignment(nextAssignment)
+        setAssignments(nextAssignments)
+        setAssignment(
+          nextAssignments.find((item) => item.angel_id === user?.id) ?? null
+        )
+        setInvitations(nextInvitations)
         setLoadError(
           nextEvent ? '' : 'No encontramos este evento o no tienes acceso a él.'
         )
@@ -60,15 +77,21 @@ export default function EventDetailPage() {
         if (requestId === requestRef.current) setLoading(false)
       }
     },
-    [eventId]
+    [eventId, user?.id]
   )
 
   useEffect(() => {
     setEvent(null)
     setAssignment(null)
+    setAssignments([])
+    setInvitations([])
     setConfirmingDraw(false)
     setActionError('')
     setNotice('')
+    setPendingRemove(null)
+    setPendingInviteCancel(null)
+    setConfirmingLeave(false)
+    setConfirmingDelete(false)
     load({ initial: true })
   }, [load])
 
@@ -86,13 +109,33 @@ export default function EventDetailPage() {
   const isDrawn = Boolean(event?.drawn_at)
   const canManage = isOrganizer && !isDrawn
   const isAdminViewer = Boolean(isAdmin) && !isOrganizer && !isParticipant
+  const canSeeInvitations = isOrganizer || Boolean(isAdmin)
+  const invitedIds = invitations.map((invitation) => invitation.invitee_id)
 
-  async function handleAddParticipant(profile) {
+  async function handleInviteParticipant(profile) {
     setActionError('')
     setNotice('')
-    await addParticipant(eventId, profile.id)
+    await inviteParticipant(eventId, profile.id)
     await load()
-    setNotice(`${profile.username} se ha unido al evento.`)
+    setNotice(
+      `Invitación enviada a ${profile.username}. La verá en su bandeja de notificaciones.`
+    )
+  }
+
+  async function handleCancelInvitation(invitation) {
+    setPendingInviteCancel(null)
+    setActionError('')
+    setNotice('')
+
+    try {
+      await cancelInvitation(invitation.id)
+      await load()
+      setNotice(
+        `Invitación a ${invitation.invitee?.username ?? 'ese usuario'} cancelada.`
+      )
+    } catch (error) {
+      setActionError(translateError(error, 'No pudimos cancelar la invitación.'))
+    }
   }
 
   async function handleRemoveParticipant(participant) {
@@ -127,12 +170,47 @@ export default function EventDetailPage() {
   }
 
   async function handleAdminSaved(total) {
+    const wasDrawn = isDrawn
     setActionError('')
     setNotice('')
     await load()
     setNotice(
-      `Emparejamiento guardado: ${total} participantes ya tienen su amigo invisible. El sorteo quedó cerrado.`
+      wasDrawn
+        ? `Parejas actualizadas: ${total} participantes ya tienen su amigo invisible. Se conserva la fecha del sorteo.`
+        : `Emparejamiento guardado: ${total} participantes ya tienen su amigo invisible. El sorteo quedó cerrado.`
     )
+  }
+
+  async function handleLeaveEvent() {
+    setLeaving(true)
+    setActionError('')
+    setNotice('')
+
+    try {
+      await leaveEvent(eventId)
+      navigate('/', { replace: true })
+    } catch (error) {
+      setActionError(translateError(error, 'No pudimos sacarte del evento.'))
+      setConfirmingLeave(false)
+    } finally {
+      setLeaving(false)
+    }
+  }
+
+  async function handleDeleteEvent() {
+    setDeleting(true)
+    setActionError('')
+    setNotice('')
+
+    try {
+      await deleteEvent(eventId)
+      navigate('/', { replace: true })
+    } catch (error) {
+      setActionError(translateError(error, 'No pudimos eliminar el evento.'))
+      setConfirmingDelete(false)
+    } finally {
+      setDeleting(false)
+    }
   }
 
   if (loading && !event) {
@@ -191,6 +269,97 @@ export default function EventDetailPage() {
         </ul>
       </header>
 
+      {(isOrganizer || (isParticipant && !isOrganizer && !isDrawn)) && (
+        <div className="page-actions">
+          {isOrganizer && !isDrawn && (
+            <Link to={`/events/${event.id}/edit`} className="btn btn-ghost btn-sm">
+              Editar evento
+            </Link>
+          )}
+          {isOrganizer && (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => {
+                setActionError('')
+                setNotice('')
+                setConfirmingDelete(true)
+              }}
+            >
+              Eliminar evento
+            </button>
+          )}
+          {isParticipant && !isOrganizer && !isDrawn && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setActionError('')
+                setNotice('')
+                setConfirmingLeave(true)
+              }}
+            >
+              Salir del evento
+            </button>
+          )}
+        </div>
+      )}
+
+      {confirmingDelete && (
+        <div className="confirm-box">
+          <p>
+            Se eliminará el evento «{event.name}» con sus participantes e invitaciones.
+            {isDrawn && ' También se borrarán las asignaciones del sorteo.'} Esta acción no se
+            puede deshacer.
+          </p>
+          <div className="confirm-actions">
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={handleDeleteEvent}
+              disabled={deleting}
+            >
+              {deleting ? 'Eliminando…' : 'Sí, eliminar evento'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setConfirmingDelete(false)}
+              disabled={deleting}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {confirmingLeave && (
+        <div className="confirm-box">
+          <p>
+            Si sales del evento dejarás de verlo y no entrarás en el sorteo. Podrás volver a
+            participar si el organizador te invita de nuevo.
+          </p>
+          <div className="confirm-actions">
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={handleLeaveEvent}
+              disabled={leaving}
+            >
+              {leaving ? 'Saliendo…' : 'Sí, salir del evento'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setConfirmingLeave(false)}
+              disabled={leaving}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
       {loadError && (
         <Alert variant="error" onClose={() => setLoadError('')}>
           {loadError}
@@ -240,9 +409,10 @@ export default function EventDetailPage() {
                       {username}
                       {isMe && <span className="you-tag">tú</span>}
                     </span>
-                    {isEventOrganizer && (
-                      <span className="participant-sub">Organiza el evento</span>
-                    )}
+                    <span className="participant-sub">
+                      {isEventOrganizer && 'Organiza el evento · '}
+                      Código: {participant.profile?.code ?? '—'}
+                    </span>
                   </div>
 
                   {canManage &&
@@ -278,16 +448,72 @@ export default function EventDetailPage() {
             })}
           </ul>
 
+          {canSeeInvitations && invitations.length > 0 && (
+            <div className="pending-invites">
+              <div className="section-head">
+                <h3>Invitaciones pendientes</h3>
+                <span className="badge badge-gold">{invitations.length}</span>
+              </div>
+              <ul className="participant-list">
+                {invitations.map((invitation) => {
+                  const username = invitation.invitee?.username ?? 'Usuario'
+                  return (
+                    <li key={invitation.id} className="participant-row">
+                      <span className="avatar" aria-hidden="true">
+                        {initials(username)}
+                      </span>
+                      <div className="participant-info">
+                        <span className="participant-name">{username}</span>
+                        <span className="participant-sub">
+                          Esperando respuesta · Código: {invitation.invitee?.code ?? '—'}
+                        </span>
+                      </div>
+                      {canManage &&
+                        (pendingInviteCancel === invitation.id ? (
+                          <span className="inline-confirm">
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => handleCancelInvitation(invitation)}
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => setPendingInviteCancel(null)}
+                            >
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => setPendingInviteCancel(invitation.id)}
+                          >
+                            Cancelar
+                          </button>
+                        ))}
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+
           {canManage ? (
             <AddParticipantForm
               existingIds={participants.map((participant) => participant.user_id)}
-              onAdd={handleAddParticipant}
+              invitedIds={invitedIds}
+              onAdd={handleInviteParticipant}
             />
           ) : (
-            isOrganizer && (
+            isOrganizer &&
+            isDrawn && (
               <p className="hint">
-                El sorteo ya se realizó: la lista está cerrada. Puedes volver a sortear si
-                necesitas cambiar algo.
+                El sorteo ya se realizó: la lista está cerrada. Solo puedes consultar la persona
+                que te tocó a ti.
               </p>
             )
           )}
@@ -303,76 +529,92 @@ export default function EventDetailPage() {
 
           {isDrawn ? (
             <p className="draw-status">
-              Sorteo realizado el {formatDateTime(event.drawn_at)}. Cada participante puede ver su
-              asignación desde su propia cuenta.
+              Sorteo realizado el {formatDateTime(event.drawn_at)}. El organizador ya no puede
+              repetirlo ni editar el evento; cada participante ve únicamente su propia asignación.
+              {isAdmin && ' Como administrador puedes consultar y ajustar las parejas más abajo.'}
             </p>
-          ) : (
-            <p className="draw-status">
-              Cuando todos estén dentro, ejecuta el sorteo. Cada persona regalará a otra distinta y
-              nadie se sacará a sí mismo.
-            </p>
-          )}
-
-          {!isOrganizer ? (
-            <p className="hint">Solo quien organiza el evento puede ejecutar el sorteo.</p>
           ) : (
             <>
-              {!isDrawn && participants.length < 2 && (
-                <p className="hint">Añade al menos 2 participantes para poder sortear.</p>
-              )}
-
-              {confirmingDraw ? (
-                <div className="confirm-box">
-                  <p>
-                    {isDrawn
-                      ? 'Se borrarán las asignaciones actuales y se generarán unas nuevas. ¿Continuar?'
-                      : 'Se asignará un amigo invisible a cada participante. Podrás volver a sortear si lo necesitas.'}
-                  </p>
-                  <div className="confirm-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={handleDraw}
-                      disabled={drawing}
-                    >
-                      {drawing ? 'Sorteando…' : 'Sí, sortear'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setConfirmingDraw(false)}
-                      disabled={drawing}
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-block"
-                  onClick={() => {
-                    setActionError('')
-                    setNotice('')
-                    setConfirmingDraw(true)
-                  }}
-                  disabled={participants.length < 2}
-                >
-                  {isDrawn ? 'Volver a sortear' : 'Realizar sorteo'}
-                </button>
-              )}
-
-              <p className="secret-note">
-                Ni siquiera el organizador puede ver la lista completa: cada persona solo ve su
-                propia asignación.
+              <p className="draw-status">
+                Cuando todos estén dentro, ejecuta el sorteo. Cada persona regalará a otra distinta
+                y nadie se sacará a sí mismo.
               </p>
+
+              {!isOrganizer ? (
+                <p className="hint">Solo quien organiza el evento puede ejecutar el sorteo.</p>
+              ) : (
+                <>
+                  {participants.length < 2 && (
+                    <p className="hint">Añade al menos 2 participantes para poder sortear.</p>
+                  )}
+
+                  {invitations.length > 0 && (
+                    <p className="hint">
+                      Hay invitaciones pendientes: si ejecutas el sorteo ahora, quedarán
+                      rechazadas.
+                    </p>
+                  )}
+
+                  {confirmingDraw ? (
+                    <div className="confirm-box">
+                      <p>
+                        Se asignará un amigo invisible a cada participante. Después del sorteo el
+                        organizador ya no podrá repetirlo ni editar el evento; solo administración
+                        podrá ajustar las parejas. ¿Continuar?
+                      </p>
+                      <div className="confirm-actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handleDraw}
+                          disabled={drawing}
+                        >
+                          {drawing ? 'Sorteando…' : 'Sí, sortear'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setConfirmingDraw(false)}
+                          disabled={drawing}
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-block"
+                      onClick={() => {
+                        setActionError('')
+                        setNotice('')
+                        setConfirmingDraw(true)
+                      }}
+                      disabled={participants.length < 2}
+                    >
+                      Realizar sorteo
+                    </button>
+                  )}
+
+                  <p className="secret-note">
+                    Salvo administración, ni el organizador ni el resto de participantes pueden ver
+                    la lista completa: cada persona solo ve su propia asignación. Solo
+                    administración puede consultarlas y ajustarlas.
+                  </p>
+                </>
+              )}
             </>
           )}
         </section>
       </div>
 
-      {isAdmin && !isDrawn && (
-        <AdminPairing event={event} participants={participants} onSaved={handleAdminSaved} />
+      {isAdmin && (
+        <AdminPairing
+          event={event}
+          participants={participants}
+          assignments={assignments}
+          onSaved={handleAdminSaved}
+        />
       )}
     </>
   )

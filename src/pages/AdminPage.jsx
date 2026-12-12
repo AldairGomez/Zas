@@ -48,9 +48,9 @@ export default function AdminPage() {
       </header>
 
       <Alert variant="info">
-        Como administrador puedes abrir cualquier evento y ver sus participantes. En los eventos
-        sin sortear también puedes emparejar a mano; una vez realizado el sorteo, el resultado
-        queda bloqueado para todos.
+        Como administrador puedes abrir cualquier evento, consultar sus parejas y ajustarlas
+        manualmente antes o después del sorteo. Si el evento ya estaba sorteado, se conserva la
+        fecha original y los participantes ven los cambios.
       </Alert>
 
       {error && (
