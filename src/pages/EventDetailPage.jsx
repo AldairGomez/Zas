@@ -559,8 +559,7 @@ export default function EventDetailPage() {
                     <div className="confirm-box">
                       <p>
                         Se asignará un amigo invisible a cada participante. Después del sorteo el
-                        organizador ya no podrá repetirlo ni editar el evento; solo administración
-                        podrá ajustar las parejas. ¿Continuar?
+                        organizador ya no podrá repetirlo ni editar el evento. ¿Continuar?
                       </p>
                       <div className="confirm-actions">
                         <button
@@ -595,12 +594,6 @@ export default function EventDetailPage() {
                       Realizar sorteo
                     </button>
                   )}
-
-                  <p className="secret-note">
-                    Salvo administración, ni el organizador ni el resto de participantes pueden ver
-                    la lista completa: cada persona solo ve su propia asignación. Solo
-                    administración puede consultarlas y ajustarlas.
-                  </p>
                 </>
               )}
             </>
