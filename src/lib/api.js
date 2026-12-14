@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { PLAYER_SHEET_COLUMNS, sanitizePlayerSheet } from './playerSheet'
 
 /**
  * Columnas del evento que comparten todas las consultas.
@@ -88,6 +89,75 @@ export async function fetchPendingInvitationCount(userId) {
 
   if (error) throw error
   return count ?? 0
+}
+
+/**
+ * Ficha de jugador. La RLS decide qué filas llegan:
+ * · el dueño ve y edita la suya;
+ * · quien tenga asignada a esa persona como regalada puede leerla.
+ * Si no existe o no hay permiso, PostgREST devuelve null.
+ */
+export async function fetchPlayerSheet(userId) {
+  const { data, error } = await supabase
+    .from('player_sheets')
+    .select(PLAYER_SHEET_COLUMNS)
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  if (error) throw error
+  return data
+}
+
+/**
+ * Crea o actualiza la ficha del propio usuario autenticado. No usamos
+ * `upsert`: PostgREST incluiría `user_id` en el SET y los permisos por
+ * columna lo bloquean a propósito. La lectura previa distingue los dos casos
+ * y, si otra pestaña creó la fila mientras tanto, reintentamos como update.
+ */
+export async function savePlayerSheet(userId, values) {
+  const clean = sanitizePlayerSheet(values)
+
+  const { data: existing, error: lookupError } = await supabase
+    .from('player_sheets')
+    .select('user_id')
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  if (lookupError) throw lookupError
+
+  if (existing) {
+    const { data, error } = await supabase
+      .from('player_sheets')
+      .update(clean)
+      .eq('user_id', userId)
+      .select(PLAYER_SHEET_COLUMNS)
+      .single()
+
+    if (error) throw error
+    return data
+  }
+
+  const { data, error } = await supabase
+    .from('player_sheets')
+    .insert({ user_id: userId, ...clean })
+    .select(PLAYER_SHEET_COLUMNS)
+    .single()
+
+  if (!error) return data
+
+  if (error.code === '23505') {
+    const { data: retried, error: retryError } = await supabase
+      .from('player_sheets')
+      .update(clean)
+      .eq('user_id', userId)
+      .select(PLAYER_SHEET_COLUMNS)
+      .single()
+
+    if (retryError) throw retryError
+    return retried
+  }
+
+  throw error
 }
 
 /**

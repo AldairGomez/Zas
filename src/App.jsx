@@ -13,6 +13,7 @@ import LoginPage from './pages/LoginPage'
 import NewEventPage from './pages/NewEventPage'
 import NotFoundPage from './pages/NotFoundPage'
 import NotificationsPage from './pages/NotificationsPage'
+import PlayerSheetPage from './pages/PlayerSheetPage'
 import RegisterPage from './pages/RegisterPage'
 
 /**
@@ -81,6 +82,14 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <AccountPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="ficha"
+              element={
+                <ProtectedRoute>
+                  <PlayerSheetPage />
                 </ProtectedRoute>
               }
             />

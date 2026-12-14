@@ -17,6 +17,9 @@
 --    · event_invitations  → invitaciones pendientes/aceptadas/rechazadas.
 --                           La aceptación se hace con una función SECURITY
 --                           DEFINER; no se puede insertar directamente.
+--    · player_sheets      → ficha de gustos, cuidados y pistas. Solo su dueño
+--                           puede editarla; el Ángel asignado puede leerla
+--                           cuando el evento ya está sorteado.
 --    · assignments        → cada usuario puede leer su propia fila
 --                           (angel_id = auth.uid()); los administradores pueden
 --                           leer todas. El sorteo se ejecuta en una función
@@ -143,8 +146,152 @@ create table if not exists public.event_invitations (
   constraint event_invitations_unique_invitee unique (event_id, invitee_id)
 );
 
+-- Ficha de jugador: gustos, disgustos y pistas. Es única por usuario y se
+-- reutiliza en todos los eventos en los que participe.
+-- Valida la lista de regalos sugeridos: hasta 3 textos no vacíos de 80
+-- caracteres. Se usa en un CHECK porque las restricciones no admiten subconsultas.
+create or replace function public.player_sheet_gifts_ok(p_gifts text[])
+returns boolean
+language sql
+immutable
+set search_path = public, pg_temp
+as $$
+  select coalesce(cardinality(p_gifts), 0) <= 3
+     and not exists (
+       select 1
+       from unnest(p_gifts) as gift
+       where gift is null
+          or btrim(gift) = ''
+          or char_length(gift) > 80
+     );
+$$;
+
+create table if not exists public.player_sheets (
+  user_id               uuid primary key,
+  snacks                text[] not null default '{}',
+  drinks                text[] not null default '{}',
+  specific_craving      text,
+  smile_triggers        text[] not null default '{}',
+  aesthetic             text[] not null default '{}',
+  hidden_gem            text,
+  suggested_gifts       text[] not null default '{}',
+  avoid_list            text[] not null default '{}',
+  red_alert             text,
+  fun_clue              text,
+  preferred_angel_vibe  text,
+  created_at            timestamptz not null default now(),
+  updated_at            timestamptz not null default now(),
+  constraint player_sheets_user_id_fkey foreign key (user_id)
+    references public.profiles (id) on delete cascade,
+  constraint player_sheets_snacks_ok check (
+    snacks <@ array[
+      'Chocolate',
+      'Papas fritas / piqueos',
+      'Galletas',
+      'Frutas / frutos secos',
+      'Gomitas / caramelos',
+      'Algo salado/picante',
+      'Nada de snacks'
+    ]::text[]
+    and cardinality(snacks) <= 3
+  ),
+  constraint player_sheets_drinks_ok check (
+    drinks <@ array[
+      'Café caliente',
+      'Café frío / helado',
+      'Infusión / té / mate',
+      'Gaseosa',
+      'Jugo / refresco',
+      'Agua con o sin gas',
+      'Algo frío bien dulce'
+    ]::text[]
+    and cardinality(drinks) <= 2
+  ),
+  constraint player_sheets_smile_ok check (
+    smile_triggers <@ array[
+      'Mensajes o notas graciosas',
+      'Memes / videos cortos',
+      'Música / playlists',
+      'Detalles útiles de escritorio',
+      'Cosas de papelería / stickers',
+      'Retos divertidos',
+      'Sorpresas discretas'
+    ]::text[]
+    and cardinality(smile_triggers) <= 3
+  ),
+  constraint player_sheets_aesthetic_ok check (
+    aesthetic <@ array[
+      'Tonos pastel',
+      'Colores vivos / neón',
+      'Oscuro / minimalista',
+      'Tierra / cálido',
+      'Clásico / limpio',
+      'Me da igual mientras combine'
+    ]::text[]
+    and cardinality(aesthetic) <= 2
+  ),
+  constraint player_sheets_avoid_ok check (
+    avoid_list <@ array[
+      'Muy dulce',
+      'Muy picante',
+      'Sabores artificiales / mentolados',
+      'Bromas pesadas',
+      'Que me expongan en público',
+      'Cosas con olor fuerte',
+      'Adornos que ocupan espacio'
+    ]::text[]
+    and cardinality(avoid_list) <= 4
+  ),
+  constraint player_sheets_vibe_ok check (
+    preferred_angel_vibe is null
+    or preferred_angel_vibe in (
+      'Tierno y atento',
+      'Equilibrado (un poco de todo)',
+      'Juguetón / con bromas sanas'
+    )
+  ),
+  constraint player_sheets_text_lengths check (
+    (specific_craving is null or char_length(specific_craving) <= 80)
+    and (hidden_gem is null or char_length(hidden_gem) <= 100)
+    and (red_alert is null or char_length(red_alert) <= 120)
+    and (fun_clue is null or char_length(fun_clue) <= 100)
+  )
+);
+
+-- Compatibilidad con instalaciones que ya tenían la ficha: añade la nueva
+-- sección de regalos sin tocar las filas existentes y reaplica su validación.
+alter table public.player_sheets
+  add column if not exists suggested_gifts text[] not null default '{}';
+
+alter table public.player_sheets
+  drop constraint if exists player_sheets_gifts_ok;
+alter table public.player_sheets
+  add constraint player_sheets_gifts_ok
+  check (public.player_sheet_gifts_ok(suggested_gifts));
+
+comment on table public.player_sheets is
+  'Ficha de gustos, cuidados y pistas del jugador. Se reutiliza en todos sus eventos.';
+
+-- Mantiene updated_at al día sin depender del cliente.
+create or replace function public.touch_player_sheet()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists player_sheets_touch_updated_at on public.player_sheets;
+create trigger player_sheets_touch_updated_at
+  before update on public.player_sheets
+  for each row execute function public.touch_player_sheet();
+
 create index if not exists event_participants_user_idx
   on public.event_participants (user_id);
+
 create index if not exists assignments_angel_idx
   on public.assignments (angel_id);
 create index if not exists assignments_event_idx
@@ -281,6 +428,25 @@ set search_path = public, pg_temp
 as $$
   select public.is_event_organizer(p_event)
       or public.is_event_participant(p_event);
+$$;
+
+-- ¿El usuario autenticado es el Ángel asignado a p_user? Permite leer la ficha
+-- de la persona regalada solo después de que el evento se haya sorteado.
+create or replace function public.is_angel_of(p_user uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1
+      from public.assignments a
+      join public.events e on e.id = a.event_id
+     where a.angel_id = auth.uid()
+       and a.giftee_id = p_user
+       and e.drawn_at is not null
+  );
 $$;
 
 create or replace function public.is_event_drawn(p_event uuid)
@@ -982,6 +1148,7 @@ alter table public.event_participants enable row level security;
 alter table public.assignments        enable row level security;
 alter table public.app_admins         enable row level security;
 alter table public.event_invitations  enable row level security;
+alter table public.player_sheets      enable row level security;
 
 -- --------------------------------- profiles --------------------------------
 drop policy if exists profiles_select_authenticated on public.profiles;
@@ -1076,6 +1243,35 @@ create policy invitations_delete_inviter
     or public.is_admin()
   );
 
+-- ------------------------------- player_sheets -----------------------------
+-- El dueño lee y edita su ficha; el Ángel asignado puede leer la de su
+-- regalado después del sorteo. No hay política de DELETE.
+drop policy if exists player_sheets_select_own_or_angel on public.player_sheets;
+create policy player_sheets_select_own_or_angel
+  on public.player_sheets
+  for select
+  to authenticated
+  using (
+    user_id = auth.uid()
+    or public.is_angel_of(user_id)
+    or public.is_admin()
+  );
+
+drop policy if exists player_sheets_insert_own on public.player_sheets;
+create policy player_sheets_insert_own
+  on public.player_sheets
+  for insert
+  to authenticated
+  with check (user_id = auth.uid());
+
+drop policy if exists player_sheets_update_own on public.player_sheets;
+create policy player_sheets_update_own
+  on public.player_sheets
+  for update
+  to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
 -- ------------------------------- assignments -------------------------------
 -- Cada usuario ve SOLO la fila en la que es el ángel; un administrador puede
 -- consultar todas. No hay políticas de INSERT/UPDATE/DELETE: las asignaciones
@@ -1100,6 +1296,7 @@ revoke all on public.event_participants from anon, authenticated;
 revoke all on public.assignments        from anon, authenticated;
 revoke all on public.app_admins         from anon, authenticated;
 revoke all on public.event_invitations  from anon, authenticated;
+revoke all on public.player_sheets      from anon, authenticated;
 
 grant select on public.profiles to authenticated;
 grant insert (id, username) on public.profiles to authenticated;
@@ -1119,6 +1316,20 @@ grant select on public.event_participants to authenticated;
 -- Invitaciones: lectura y cancelación; insertar/responder va por RPC.
 grant select, delete on public.event_invitations to authenticated;
 
+-- Ficha de jugador: se crea y actualiza solo desde el propio usuario. Las
+-- columnas de identidad y fechas no son editables desde la API.
+grant select on public.player_sheets to authenticated;
+grant insert (
+  user_id, snacks, drinks, specific_craving, smile_triggers, aesthetic,
+  hidden_gem, suggested_gifts, avoid_list, red_alert, fun_clue,
+  preferred_angel_vibe
+) on public.player_sheets to authenticated;
+grant update (
+  snacks, drinks, specific_craving, smile_triggers, aesthetic,
+  hidden_gem, suggested_gifts, avoid_list, red_alert, fun_clue,
+  preferred_angel_vibe
+) on public.player_sheets to authenticated;
+
 -- Solo lectura: las asignaciones se crean únicamente con run_draw().
 grant select on public.assignments to authenticated;
 
@@ -1127,6 +1338,7 @@ revoke execute on function public.is_event_participant(uuid) from public, anon;
 revoke execute on function public.is_event_organizer(uuid)   from public, anon;
 revoke execute on function public.can_view_event(uuid)       from public, anon;
 revoke execute on function public.is_event_drawn(uuid)       from public, anon;
+revoke execute on function public.is_angel_of(uuid)          from public, anon;
 revoke execute on function public.search_profiles(text)      from public, anon;
 revoke execute on function public.ensure_profile()           from public, anon;
 revoke execute on function public.run_draw(uuid)             from public, anon;
@@ -1142,7 +1354,8 @@ revoke execute on function public.my_invitations()           from public, anon;
 grant execute on function public.is_event_participant(uuid) to authenticated;
 grant execute on function public.is_event_organizer(uuid)   to authenticated;
 grant execute on function public.can_view_event(uuid)       to authenticated;
-grant execute on function public.is_event_drawn(uuid)       to authenticated;
+grant execute on function public.is_event_drawn(uuid)         to authenticated;
+grant execute on function public.is_angel_of(uuid)            to authenticated;
 grant execute on function public.search_profiles(text)      to authenticated;
 grant execute on function public.ensure_profile()           to authenticated;
 grant execute on function public.run_draw(uuid)             to authenticated;

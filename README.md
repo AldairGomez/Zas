@@ -52,12 +52,16 @@ estaba sorteado, se conserva la fecha original del sorteo y los participantes ve
    │  ├─ AddParticipantForm.jsx   # búsqueda por código de usuario e invitación
    │  ├─ AdminPairing.jsx         # emparejamiento manual (solo admin, antes o después del sorteo)
    │  ├─ AdminRoute.jsx           # protege /admin
+   │  ├─ AdminSheets.jsx          # consulta de fichas de participantes
    │  ├─ Alert.jsx
    │  ├─ AppLayout.jsx            # cabecera, navegación, avisos y footer
    │  ├─ EventCard.jsx
    │  ├─ EventForm.jsx            # formulario compartido de crear/editar evento
    │  ├─ Loader.jsx
+   │  ├─ Modal.jsx                # diálogo reutilizable con Escape y foco
    │  ├─ MyAssignment.jsx         # "tu amigo invisible" (solo tu fila)
+   │  ├─ PlayerSheetCard.jsx      # tarjeta coleccionable de la ficha
+   │  ├─ PlayerSheetForm.jsx      # formulario de gustos, disgustos y pistas
    │  └─ ProtectedRoute.jsx
    ├─ context/
    │  └─ AuthContext.jsx          # sesión, perfil, avisos, recuperación y contraseña
@@ -66,9 +70,10 @@ estaba sorteado, se conserva la fecha original del sorteo y los participantes ve
    │  ├─ currencies.js            # monedas disponibles en el formulario
    │  ├─ errors.js                # errores de Supabase en español
    │  ├─ format.js                # fechas, moneda, iniciales
+   │  ├─ playerSheet.js           # opciones, límites y progreso de la ficha
    │  └─ supabase.js              # cliente de Supabase y persistencia de sesión
    └─ pages/
-      ├─ AccountPage.jsx          # perfil con código de usuario y cambio de contraseña
+      ├─ AccountPage.jsx          # perfil, avance de la ficha y cambio de contraseña
       ├─ AdminPage.jsx            # panel de administración (todos los eventos)
       ├─ DashboardPage.jsx        # mis eventos (organizados y en los que participo)
       ├─ EditEventPage.jsx        # editar datos mientras no haya sorteo
@@ -78,6 +83,7 @@ estaba sorteado, se conserva la fecha original del sorteo y los participantes ve
       ├─ NewEventPage.jsx
       ├─ NotFoundPage.jsx
       ├─ NotificationsPage.jsx    # bandeja para aceptar/rechazar invitaciones
+      ├─ PlayerSheetPage.jsx      # editar la ficha de jugador (/ficha)
       └─ RegisterPage.jsx
 ```
 
@@ -105,6 +111,7 @@ El script crea:
 | `events` | Evento, organizador, fecha, monto y moneda. |
 | `event_participants` | Relación N:M usuario ↔ evento (altas y bajas solo por RPC). |
 | `event_invitations` | Invitaciones pendientes, aceptadas o rechazadas. |
+| `player_sheets` | Ficha de gustos, disgustos y pistas; única por usuario. |
 | `assignments` | Resultado del sorteo (`angel_id` → `giftee_id`). |
 | `app_admins` | Administradores globales (se gestionan desde el SQL Editor). |
 | `run_draw(event_id)` | Sorteo en ciclo cerrado; solo el organizador y solo una vez. |
@@ -115,6 +122,7 @@ El script crea:
 | `remove_participant(event_id, user_id)` | El organizador quita a alguien antes del sorteo. |
 | `my_invitations()` | Devuelve los avisos del usuario sin exponer eventos ajenos. |
 | `is_admin()` | Indica si el usuario actual es administrador. |
+| `is_angel_of(user_id)` | Indica si el usuario actual tiene asignada a esa persona en un evento sorteado. |
 | `search_profiles(query)` | Busca por **código exacto** y devuelve `username` y `code`. |
 | `ensure_profile()` | Repara cuentas sin perfil. |
 | `generate_user_code()` | Genera códigos únicos y legibles para nuevos perfiles. |
@@ -133,6 +141,11 @@ El script crea:
   no se haya sorteado, así que una salida no puede cruzarse con el sorteo.
 - `event_invitations`: el invitado ve las suyas, el organizador las que envió y un admin puede
   revisarlas. Insertar y responder se hace solo con las funciones RPC.
+- `player_sheets`: cada usuario lee y edita únicamente la suya. Para el resto de participantes, la
+  lectura de una ficha ajena solo se permite cuando el sorteo asignó a esa persona como regalada y
+  el evento ya está sorteado (`is_angel_of`), siempre en modo lectura. No hay política de `DELETE`,
+  y los permisos por columna impiden cambiar `user_id`, `created_at` o `updated_at` desde el
+  cliente.
 - Editar los datos de un evento está permitido solo al organizador y mientras `drawn_at` sea `null`.
   Eliminar el evento está reservado al organizador.
 - `run_draw()` rechaza un segundo sorteo; al sortear, las invitaciones pendientes quedan rechazadas.
@@ -202,6 +215,20 @@ Sin SMTP propio, el correo integrado de Supabase tiene un límite de envíos por
   Envía un correo con un enlace que abre la app en modo recuperación; allí solo hay que escribir la
   contraseña nueva. El enlace caduca en 1 hora.
 
+### Ficha de jugador (gustos, disgustos y pistas)
+
+- Se guarda **por usuario**, no por evento: se completa una vez en `/#/ficha` y se reutiliza en
+  todos los eventos en los que participes.
+- Al entrar por primera vez (o si falta completarla), el tablero muestra una invitación con
+  **Completar ahora** y **Completar después**. El aviso no vuelve a aparecer en esa sesión.
+- En **Cuenta** hay una tarjeta «Mi Ficha de Mortal» con la barra de progreso, el enlace para
+  editarla y una vista previa de la tarjeta coleccionable.
+- Después del sorteo, el Ángel asignado ve la ficha de su persona en el detalle del evento, en modo
+  lectura. El resto de participantes y el organizador no reciben esos datos.
+- La tarjeta muestra los cuatro bloques: antojos y combustible, estilo y buena vibra, zona de
+  cuidado con alerta roja, y la pista de mortal. Los límites de chips y de caracteres se validan en
+  el navegador y otra vez en PostgreSQL.
+
 
 ---
 
@@ -236,7 +263,8 @@ Abre `http://localhost:5173`. Verás un aviso si falta el `.env`.
 
 ### Probar el flujo completo
 
-1. Crea 3 cuentas (usa ventanas de incógnito o cierra sesión entre registros).
+1. Crea 3 cuentas (usa ventanas de incógnito o cierra sesión entre registros). Completa la ficha
+   de jugador de cada una desde **Cuenta → Mi Ficha de Mortal**.
 2. Entra en **Cuenta** con B y C y apunta los **códigos de usuario** de cada uno.
 3. Con la cuenta A crea un evento.
 4. En el detalle del evento, busca por **código** a B y C y envíales una invitación.
@@ -342,6 +370,7 @@ funciona sin configurar redirecciones en el servidor.
 | `Could not find the function public.run_draw` | Falta ejecutar el SQL completo o no se concedieron permisos de `EXECUTE`. |
 | `Could not find the function public.invite_participant` / `my_invitations` / `leave_event` / `remove_participant` | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
 | `Could not find the function public.is_admin` / `admin_set_pairs` | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
+| `Could not find the table public.player_sheets` o la ficha no carga | Tienes una versión antigua del esquema: vuelve a ejecutar `supabase/schema.sql`. |
 | No aparece el enlace **Admin** | El usuario no está en `app_admins` (ver sección 9) o falta reejecutar el SQL. |
 | El enlace del correo lleva a `localhost` | Configura `Site URL` y `Redirect URLs` en Supabase con la URL de Pages. |
 | El registro no inicia sesión | Confirmación de email activada: abre el enlace del correo. Para pruebas, desactívala temporalmente. |
@@ -425,6 +454,9 @@ existentes), permitirá nombres visibles repetidos con espacios y acentos, y cre
 política de lectura de `assignments` para administradores y permite que `admin_set_pairs()` ajuste
 parejas después del sorteo. Los participantes actuales siguen dentro del evento; las nuevas altas
 pasan por invitación.
+
+Esta versión añade además `player_sheets`, el helper `is_angel_of()`, sus políticas RLS y el
+trigger que actualiza `updated_at`. Volver a ejecutar el archivo no borra fichas existentes.
 
 ---
 

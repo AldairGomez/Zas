@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import AddParticipantForm from '../components/AddParticipantForm'
 import AdminPairing from '../components/AdminPairing'
+import AdminSheets from '../components/AdminSheets'
 import Alert from '../components/Alert'
 import Loader from '../components/Loader'
 import MyAssignment from '../components/MyAssignment'
+import PlayerSheetCard from '../components/PlayerSheetCard'
 import { useAuth } from '../context/AuthContext'
 import {
   cancelInvitation,
@@ -12,6 +14,7 @@ import {
   fetchEvent,
   fetchEventAssignments,
   fetchEventInvitations,
+  fetchPlayerSheet,
   inviteParticipant,
   leaveEvent,
   removeParticipant,
@@ -29,6 +32,9 @@ export default function EventDetailPage() {
   const [assignment, setAssignment] = useState(null)
   const [assignments, setAssignments] = useState([])
   const [invitations, setInvitations] = useState([])
+  const [gifteeSheet, setGifteeSheet] = useState(null)
+  const [gifteeSheetLoading, setGifteeSheetLoading] = useState(false)
+  const [gifteeSheetError, setGifteeSheetError] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
@@ -85,6 +91,9 @@ export default function EventDetailPage() {
     setAssignment(null)
     setAssignments([])
     setInvitations([])
+    setGifteeSheet(null)
+    setGifteeSheetLoading(false)
+    setGifteeSheetError('')
     setConfirmingDraw(false)
     setActionError('')
     setNotice('')
@@ -111,6 +120,42 @@ export default function EventDetailPage() {
   const isAdminViewer = Boolean(isAdmin) && !isOrganizer && !isParticipant
   const canSeeInvitations = isOrganizer || Boolean(isAdmin)
   const invitedIds = invitations.map((invitation) => invitation.invitee_id)
+  const giftee = assignment?.giftee ?? null
+
+  // La ficha de la persona asignada solo se consulta tras el sorteo. La RLS
+  // devuelve la fila únicamente si esta persona es realmente su Ángel.
+  useEffect(() => {
+    if (!isDrawn || !giftee?.id) {
+      setGifteeSheet(null)
+      setGifteeSheetError('')
+      setGifteeSheetLoading(false)
+      return undefined
+    }
+
+    let active = true
+    setGifteeSheet(null)
+    setGifteeSheetError('')
+    setGifteeSheetLoading(true)
+
+    fetchPlayerSheet(giftee.id)
+      .then((data) => {
+        if (active) setGifteeSheet(data)
+      })
+      .catch((requestError) => {
+        if (active) {
+          setGifteeSheetError(
+            translateError(requestError, 'No pudimos abrir la ficha de tu persona asignada.')
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setGifteeSheetLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [isDrawn, giftee?.id])
 
   async function handleInviteParticipant(profile) {
     setActionError('')
@@ -385,6 +430,44 @@ export default function EventDetailPage() {
         />
       )}
 
+      {isDrawn && giftee && (
+        <section className="card giftee-sheet">
+          <div className="section-head">
+            <div>
+              <p className="eyebrow">Pistas para tu regalo</p>
+              <h2>La ficha de {giftee.username}</h2>
+            </div>
+            <span className="badge badge-gold">Solo lectura</span>
+          </div>
+
+          {gifteeSheetLoading ? (
+            <div className="page-loader">
+              <Loader label="Abriendo su ficha…" />
+            </div>
+          ) : gifteeSheetError ? (
+            <p className="hint">{gifteeSheetError}</p>
+          ) : gifteeSheet ? (
+            <>
+              <p className="hint giftee-sheet-lead">
+                Solo tú puedes ver esta ficha en este evento. Úsala para elegir un regalo que le
+                encaje de verdad.
+              </p>
+              <PlayerSheetCard
+                sheet={gifteeSheet}
+                username={giftee.username}
+                code={giftee.code ?? ''}
+                showPrivacyNote={false}
+              />
+            </>
+          ) : (
+            <p className="hint">
+              {giftee.username} todavía no completó su ficha. Cuando lo haga, aparecerá aquí;
+              mientras tanto, guíate por el presupuesto y tu instinto.
+            </p>
+          )}
+        </section>
+      )}
+
       <div className="detail-grid">
         <section className="card">
           <div className="section-head">
@@ -609,6 +692,8 @@ export default function EventDetailPage() {
           onSaved={handleAdminSaved}
         />
       )}
+
+      {isAdmin && <AdminSheets participants={participants} />}
     </>
   )
 }

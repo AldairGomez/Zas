@@ -1,8 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import Alert from '../components/Alert'
+import Loader from '../components/Loader'
+import PlayerSheetCard from '../components/PlayerSheetCard'
 import { useAuth } from '../context/AuthContext'
+import { fetchPlayerSheet } from '../lib/api'
 import { translateError } from '../lib/errors'
 import { formatDate, initials } from '../lib/format'
+import { playerSheetProgress } from '../lib/playerSheet'
 
 const MIN_PASSWORD = 6
 
@@ -17,7 +22,38 @@ export default function AccountPage() {
   const [submitting, setSubmitting] = useState(false)
   const [copyMessage, setCopyMessage] = useState('')
 
+  const [sheet, setSheet] = useState(null)
+  const [sheetLoading, setSheetLoading] = useState(true)
+  const [sheetError, setSheetError] = useState('')
+
   const username = profile?.username ?? ''
+  const progress = playerSheetProgress(sheet)
+
+  useEffect(() => {
+    if (!user?.id) {
+      setSheetLoading(false)
+      return undefined
+    }
+
+    let active = true
+    setSheetLoading(true)
+    setSheetError('')
+
+    fetchPlayerSheet(user.id)
+      .then((data) => {
+        if (active) setSheet(data)
+      })
+      .catch((requestError) => {
+        if (active) setSheetError(translateError(requestError, 'No pudimos cargar tu ficha.'))
+      })
+      .finally(() => {
+        if (active) setSheetLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user?.id])
 
   async function handleCopyCode() {
     if (!profile?.code) return
@@ -80,7 +116,7 @@ export default function AccountPage() {
         <p className="eyebrow">Tu cuenta</p>
         <h1>{username || 'Mi cuenta'}</h1>
         <p className="page-subtitle">
-          Revisa tus datos y cambia tu contraseña cuando lo necesites.
+          Revisa tus datos, ajusta tu ficha de jugador y cambia tu contraseña cuando lo necesites.
         </p>
       </header>
 
@@ -94,6 +130,71 @@ export default function AccountPage() {
           {notice}
         </Alert>
       )}
+
+      <section className="card account-sheet">
+        <div className="section-head">
+          <h2>Mi Ficha de Mortal</h2>
+          <span className={`badge ${progress.complete ? 'badge-success' : 'badge-gold'}`}>
+            {sheetLoading ? 'Cargando…' : progress.complete ? 'Completa' : `${progress.percent}%`}
+          </span>
+        </div>
+
+        <div className="account-sheet-grid">
+          <div className="account-sheet-summary">
+            <p className="hint">
+              Tus gustos, regalos sugeridos, disgustos y pistas se guardan en tu perfil y se
+              reutilizan en todos tus eventos. Solo quien te toque como Ángel podrá verlos.
+            </p>
+
+            <div className="sheet-progress-head">
+              <strong>
+                {sheetLoading
+                  ? 'Calculando tu avance…'
+                  : `Ficha completada al ${progress.percent}% (${progress.filled}/${progress.total})`}
+              </strong>
+            </div>
+            <div
+              className="sheet-progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={sheetLoading ? 0 : progress.percent}
+              aria-label="Progreso de la ficha"
+            >
+              <span style={{ width: `${sheetLoading ? 0 : progress.percent}%` }} />
+            </div>
+
+            <div className="account-sheet-actions">
+              <Link to="/ficha" className="btn btn-primary">
+                {progress.filled > 0 ? 'Editar mi ficha' : 'Completar mi ficha'}
+              </Link>
+              <span className="field-hint">
+                {progress.complete
+                  ? '¡Lista! Tu Ángel tendrá pistas muy claras.'
+                  : 'Puedes completarla o editarla cuando quieras.'}
+              </span>
+            </div>
+
+            {sheetError && <p className="hint">{sheetError}</p>}
+          </div>
+
+          <div className="account-sheet-preview">
+            <p className="eyebrow">Así te verá tu Ángel</p>
+            {sheetLoading ? (
+              <div className="page-loader">
+                <Loader label="Preparando tu tarjeta…" />
+              </div>
+            ) : (
+              <PlayerSheetCard
+                sheet={sheet}
+                username={username}
+                code={profile?.code ?? ''}
+                showPrivacyNote={false}
+              />
+            )}
+          </div>
+        </div>
+      </section>
 
       <div className="detail-grid">
         <section className="card">

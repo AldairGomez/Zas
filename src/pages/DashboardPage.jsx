@@ -3,9 +3,15 @@ import { Link } from 'react-router-dom'
 import Alert from '../components/Alert'
 import EventCard from '../components/EventCard'
 import Loader from '../components/Loader'
+import Modal from '../components/Modal'
 import { useAuth } from '../context/AuthContext'
-import { fetchMyEvents } from '../lib/api'
+import { fetchMyEvents, fetchPlayerSheet } from '../lib/api'
 import { translateError } from '../lib/errors'
+import { playerSheetProgress } from '../lib/playerSheet'
+
+function promptStorageKey(userId) {
+  return `zas:ficha-prompt:${userId}`
+}
 
 export default function DashboardPage() {
   const { user, profile } = useAuth()
@@ -13,6 +19,7 @@ export default function DashboardPage() {
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [sheetPrompt, setSheetPrompt] = useState(null)
 
   const load = useCallback(async () => {
     try {
@@ -28,6 +35,46 @@ export default function DashboardPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  // Invitación opcional a completar la ficha. Se recuerda el "Completar
+  // después" durante la sesión para no repetir el aviso en cada visita.
+  useEffect(() => {
+    if (!user?.id) return undefined
+
+    let active = true
+    let dismissed = false
+    try {
+      dismissed = sessionStorage.getItem(promptStorageKey(user.id)) === '1'
+    } catch {
+      // Sin sessionStorage el aviso simplemente se muestra una vez más.
+    }
+    if (dismissed) return undefined
+
+    fetchPlayerSheet(user.id)
+      .then((sheet) => {
+        if (!active) return
+        const progress = playerSheetProgress(sheet)
+        if (!progress.complete) setSheetPrompt(progress)
+      })
+      .catch(() => {
+        // Si la ficha aún no está disponible, el tablero sigue funcionando igual.
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user?.id])
+
+  function dismissSheetPrompt() {
+    if (user?.id) {
+      try {
+        sessionStorage.setItem(promptStorageKey(user.id), '1')
+      } catch {
+        // Ignorado.
+      }
+    }
+    setSheetPrompt(null)
+  }
 
   // Un administrador puede ver todos los eventos por RLS; en su tablero solo
   // mostramos aquellos en los que realmente participa.
@@ -118,6 +165,41 @@ export default function DashboardPage() {
             </section>
           )}
         </div>
+      )}
+
+      {sheetPrompt && (
+        <Modal
+          eyebrow="Ficha de jugador"
+          title="Preséntate ante tu Ángel"
+          onClose={dismissSheetPrompt}
+          footer={
+            <>
+              <Link to="/ficha" className="btn btn-primary" onClick={dismissSheetPrompt}>
+                Completar ahora
+              </Link>
+              <button type="button" className="btn btn-ghost" onClick={dismissSheetPrompt}>
+                Completar después
+              </button>
+            </>
+          }
+        >
+          <p>
+            Cuéntanos tus gustos, lo que prefieres evitar y una pista divertida sobre ti. La
+            llenas una sola vez y se reutiliza en todos tus eventos: tu Ángel la verá cuando el
+            sorteo te asigne, y nadie más.
+          </p>
+          {sheetPrompt.filled > 0 && (
+            <div className="sheet-prompt-progress">
+              <div className="sheet-progress-track" aria-hidden="true">
+                <span style={{ width: `${sheetPrompt.percent}%` }} />
+              </div>
+              <span className="field-hint">
+                Ficha completada al {sheetPrompt.percent}% ({sheetPrompt.filled}/
+                {sheetPrompt.total})
+              </span>
+            </div>
+          )}
+        </Modal>
       )}
     </>
   )
