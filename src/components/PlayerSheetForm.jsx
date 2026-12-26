@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   PLAYER_SHEET_GIFT_LIMIT,
-  PLAYER_SHEET_GIFT_TEXT_LIMIT,
   PLAYER_SHEET_MAX,
   PLAYER_SHEET_OPTIONS,
   PLAYER_SHEET_TEXT_LIMITS,
@@ -238,35 +237,24 @@ function GiftFields({ values, onChange }) {
         </span>
       </div>
       <div className="gift-fields">
-        {gifts.map((gift, index) => {
-          const atMax = gift.length >= PLAYER_SHEET_GIFT_TEXT_LIMIT
-          return (
-            <label key={index} className="field sheet-text-field gift-field">
-              <span className="field-label">
-                <span className="gift-index" aria-hidden="true">
-                  {index + 1}
-                </span>
-                Regalo {index + 1}
-                {index > 0 && <span className="gift-optional">opcional</span>}
+        {gifts.map((gift, index) => (
+          <label key={index} className="field gift-field">
+            <span className="field-label">
+              <span className="gift-index" aria-hidden="true">
+                {index + 1}
               </span>
-              <span className="sheet-input-wrap">
-                <input
-                  type="text"
-                  name={`suggested_gifts_${index}`}
-                  value={gift}
-                  maxLength={PLAYER_SHEET_GIFT_TEXT_LIMIT}
-                  placeholder={GIFT_PLACEHOLDERS[index]}
-                  onChange={(event) =>
-                    updateGift(index, event.target.value.slice(0, PLAYER_SHEET_GIFT_TEXT_LIMIT))
-                  }
-                />
-                <span className={`char-counter${atMax ? ' is-max' : ''}`}>
-                  {gift.length}/{PLAYER_SHEET_GIFT_TEXT_LIMIT}
-                </span>
-              </span>
-            </label>
-          )
-        })}
+              Regalo {index + 1}
+              {index > 0 && <span className="gift-optional">opcional</span>}
+            </span>
+            <input
+              type="text"
+              name={`suggested_gifts_${index}`}
+              value={gift}
+              placeholder={GIFT_PLACEHOLDERS[index]}
+              onChange={(event) => updateGift(index, event.target.value)}
+            />
+          </label>
+        ))}
       </div>
       <p className="chip-hint">
         Son sugerencias para orientar a tu Ángel; puede elegir algo con el mismo espíritu.

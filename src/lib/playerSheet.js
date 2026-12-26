@@ -69,9 +69,8 @@ export const PLAYER_SHEET_TEXT_LIMITS = {
   fun_clue: 100,
 }
 
-/** Regalos sugeridos: texto libre, hasta 3 ideas de 80 caracteres. */
+/** Regalos sugeridos: texto libre, hasta 3 ideas sin límite de caracteres. */
 export const PLAYER_SHEET_GIFT_LIMIT = 3
-export const PLAYER_SHEET_GIFT_TEXT_LIMIT = 80
 
 export const ARRAY_FIELDS = ['snacks', 'drinks', 'smile_triggers', 'aesthetic', 'avoid_list']
 
@@ -135,7 +134,7 @@ export function sanitizePlayerSheet(values = {}) {
   const gifts = Array.isArray(values.suggested_gifts) ? values.suggested_gifts : []
   const seenGifts = new Set()
   clean.suggested_gifts = gifts
-    .map((gift) => String(gift ?? '').trim().slice(0, PLAYER_SHEET_GIFT_TEXT_LIMIT))
+    .map((gift) => String(gift ?? '').trim())
     .filter((gift) => {
       if (!gift) return false
       const key = gift.toLocaleLowerCase('es')

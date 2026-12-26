@@ -148,8 +148,9 @@ create table if not exists public.event_invitations (
 
 -- Ficha de jugador: gustos, disgustos y pistas. Es única por usuario y se
 -- reutiliza en todos los eventos en los que participe.
--- Valida la lista de regalos sugeridos: hasta 3 textos no vacíos de 80
--- caracteres. Se usa en un CHECK porque las restricciones no admiten subconsultas.
+-- Valida la lista de regalos sugeridos: hasta 3 textos no vacíos, sin límite
+-- de caracteres. Se usa en un CHECK porque las restricciones no admiten
+-- subconsultas.
 create or replace function public.player_sheet_gifts_ok(p_gifts text[])
 returns boolean
 language sql
@@ -162,7 +163,6 @@ as $$
        from unnest(p_gifts) as gift
        where gift is null
           or btrim(gift) = ''
-          or char_length(gift) > 80
      );
 $$;
 

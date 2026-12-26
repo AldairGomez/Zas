@@ -215,7 +215,7 @@ Sin SMTP propio, el correo integrado de Supabase tiene un límite de envíos por
   Envía un correo con un enlace que abre la app en modo recuperación; allí solo hay que escribir la
   contraseña nueva. El enlace caduca en 1 hora.
 
-### Ficha de jugador (gustos, disgustos y pistas)
+### Ficha de jugador (gustos, regalos, disgustos y pistas)
 
 - Se guarda **por usuario**, no por evento: se completa una vez en `/#/ficha` y se reutiliza en
   todos los eventos en los que participes.
@@ -225,9 +225,10 @@ Sin SMTP propio, el correo integrado de Supabase tiene un límite de envíos por
   editarla y una vista previa de la tarjeta coleccionable.
 - Después del sorteo, el Ángel asignado ve la ficha de su persona en el detalle del evento, en modo
   lectura. El resto de participantes y el organizador no reciben esos datos.
-- La tarjeta muestra los cuatro bloques: antojos y combustible, estilo y buena vibra, zona de
-  cuidado con alerta roja, y la pista de mortal. Los límites de chips y de caracteres se validan en
-  el navegador y otra vez en PostgreSQL.
+- La tarjeta muestra los cinco bloques: antojos y combustible, estilo y buena vibra, regalos que le
+  gustaría recibir (hasta 3 ideas de texto libre, sin límite de caracteres), zona de cuidado con
+  alerta roja, y la pista de mortal. Los límites de chips, textos y cantidad de regalos se validan
+  en el navegador y otra vez en PostgreSQL.
 
 
 ---
